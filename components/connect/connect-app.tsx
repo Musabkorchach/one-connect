@@ -14,7 +14,7 @@ import { ContactsView } from "./contacts-view";
 import { CallsView } from "./calls-view";
 import { EmailsView } from "./emails-view";
 import { InvoicesView } from "./invoices-view";
-import { ProfileView } from "./profile-view";
+import { CallSecurityView, ProfileView } from "./profile-view";
 import type { TabId } from "@/lib/connect/data";
 import { GroupProvider } from "@/contexts/group-context";
 import { useGroupCallController } from "@/lib/connect/use-group-call-controller";
@@ -40,8 +40,8 @@ function AppInner() {
   const production = PI_NETWORK_CONFIG.PRODUCTION_REVIEW;
   const accountTransport = useAccountCallTransport(production ? sessionToken : null);
   const [tab, setTab] = useState<TabId>("chats");
-  const [trustPeer, setTrustPeer] = useState<{ owner: string; peer: string; change?: ChangedCallKey }>();
-  const currentTrustPeer = trustPeer?.owner === profile.username ? trustPeer : undefined;
+  const [callSecurity, setCallSecurity] = useState<{ owner: string; peer?: string; change?: ChangedCallKey }>();
+  const currentCallSecurity = callSecurity?.owner === profile.username ? callSecurity : undefined;
   const [openChat, setOpenChat] = useState<string | null>(null);
   const groupCallBusyRef = useRef(false);
   const pstnBusyRef = useRef<() => boolean>(() => false);
@@ -59,7 +59,7 @@ function AppInner() {
     () => groupCallBusyRef.current || pstnBusyRef.current(),
     production ? accountTransport ?? disconnectedAccountTransport : undefined,
     (peer, change) => {
-      setTrustPeer({ owner: profile.username, peer, change });
+      setCallSecurity({ owner: profile.username, peer, change });
       setOpenChat(null);
       setTab("profile");
     },
@@ -134,9 +134,17 @@ pstnBusyRef.current = isPstnBusy;
       )}
       {tab === "emails" && <EmailsView />}
       {tab === "invoices" && <InvoicesView />}
-      {tab === "profile" && <ProfileView trustPeer={currentTrustPeer?.peer} changedKey={currentTrustPeer?.change} />}
+      {tab === "profile" && (currentCallSecurity ? (
+        <CallSecurityView
+          peer={currentCallSecurity.peer}
+          changedKey={currentCallSecurity.change}
+          onBack={() => setCallSecurity(undefined)}
+        />
+      ) : (
+        <ProfileView onOpenCallSecurity={() => setCallSecurity({ owner: profile.username })} />
+      ))}
 
-      <BottomNav tab={tab} onChange={(next) => { setTrustPeer(undefined); setTab(next); }} />
+      <BottomNav tab={tab} onChange={(next) => { setCallSecurity(undefined); setTab(next); }} />
 
       {openChat && (
         <ConversationView

@@ -4,9 +4,10 @@ import { PI_NETWORK_CONFIG } from "@/lib/system-config";
 import { useRef, useState } from "react";
 import Link from "next/link";
 import { useConnect } from "@/contexts/connect-context";
-import { Avatar, Header, Button, TextInput, cx } from "./ui";
+import { Avatar, Header, Button, IconButton, TextInput, cx } from "./ui";
 import { Sheet } from "./feedback";
 import {
+  IconBack,
   IconCamera,
   IconCopy,
   IconCheck,
@@ -24,9 +25,45 @@ import { AccountSubscriptionStatus } from "./account-subscription-status";
 import { CallSafetySettings } from "./call-safety-settings";
 import { productionPiNetOrigin } from "@/lib/production-origins.mjs";
 
-export function ProfileView({ trustPeer, changedKey }: { trustPeer?: string; changedKey?: import("@/lib/connect/call-identity").ChangedCallKey } = {}) {
+function callSecurityTitle(language: LangId) {
+  if (language === "ar") return "أمان المكالمات";
+  if (language === "fr") return "Sécurité des appels";
+  return "Call security";
+}
+
+export function CallSecurityView({ peer, changedKey, onBack }: {
+  peer?: string;
+  changedKey?: import("@/lib/connect/call-identity").ChangedCallKey;
+  onBack: () => void;
+}) {
+  const { profile, t } = useConnect();
+  const { piUsername } = usePiAuth();
+  const username = piUsername || profile.username;
+
+  return (
+    <div className="pb-24">
+      <Header title={callSecurityTitle(profile.language)} left={
+        <IconButton aria-label={t.back} onClick={onBack}>
+          <IconBack className="h-5 w-5 rtl:rotate-180" />
+        </IconButton>
+      } />
+      <div className="mt-4 px-4">
+        <CallSafetySettings
+          key={JSON.stringify([username, peer])}
+          username={username}
+          initialPeer={peer}
+          changedKey={changedKey}
+          accountLinked={PI_NETWORK_CONFIG.PRODUCTION_REVIEW}
+          language={profile.language}
+        />
+      </div>
+    </div>
+  );
+}
+
+export function ProfileView({ onOpenCallSecurity }: { onOpenCallSecurity: () => void }) {
   const { t, profile, setLanguage, pushToast, logout, updateProfile } = useConnect();
-  const { sessionToken, piUsername } = usePiAuth();
+  const { sessionToken } = usePiAuth();
   const [editOpen, setEditOpen] = useState(false);
   const [langOpen, setLangOpen] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
@@ -141,6 +178,17 @@ export function ProfileView({ trustPeer, changedKey }: { trustPeer?: string; cha
           </div>
           <IconChevron className="h-5 w-5 text-muted-foreground rtl:rotate-180" />
         </button>
+        <button
+          type="button"
+          onClick={onOpenCallSecurity}
+          className="pc-press mt-2 flex w-full items-center gap-3 rounded-2xl pc-glass p-4 text-start"
+        >
+          <span className="flex h-11 w-11 items-center justify-center rounded-full bg-turquoise/15 text-turquoise">
+            <IconShield className="h-5 w-5" />
+          </span>
+          <span className="min-w-0 flex-1 font-semibold text-foreground">{callSecurityTitle(profile.language)}</span>
+          <IconChevron className="h-5 w-5 text-muted-foreground rtl:rotate-180" />
+        </button>
       </div>
 
       {sessionToken && !PI_NETWORK_CONFIG.PRODUCTION_REVIEW && (
@@ -166,9 +214,6 @@ export function ProfileView({ trustPeer, changedKey }: { trustPeer?: string; cha
 
       {/* logout */}
       <div className="mt-4 px-4 pb-4">
-        <div className="mb-4">
-          <CallSafetySettings key={JSON.stringify([piUsername || profile.username, trustPeer])} username={piUsername || profile.username} initialPeer={trustPeer} changedKey={changedKey} accountLinked={PI_NETWORK_CONFIG.PRODUCTION_REVIEW} language={profile.language} />
-        </div>
         <div className="mb-4 flex flex-wrap justify-center gap-x-4 gap-y-2 text-sm">
           <Link href="/privacy" className="text-accent underline underline-offset-4">{t.privacyPolicy}</Link>
           <Link href="/terms" className="text-accent underline underline-offset-4">{t.termsOfUse}</Link>

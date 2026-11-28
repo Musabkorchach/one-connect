@@ -559,3 +559,46 @@ test("the audio output control requires multiple distinct browser-exposed sinks"
   await setCallAudioOutput(element, second.deviceId);
   assert.deepEqual(chosen, ["headset"]);
 });
+
+test("Profile links to call security without mounting the safety code form", () => {
+  const element = (type, props) => ({ type, props });
+  const IconButton = () => {};
+  const CallSafetySettings = () => {};
+  const Header = () => {};
+  const { ProfileView, CallSecurityView } = load("components/connect/profile-view.tsx", {
+    "react/jsx-runtime": { jsx: element, jsxs: element },
+    react: { useRef: () => ({}), useState: (value) => [value, () => {}] },
+    "next/link": {},
+    "@/lib/system-config": { PI_NETWORK_CONFIG: { PRODUCTION_REVIEW: true } },
+    "@/contexts/connect-context": {
+      useConnect: () => ({ t: { back: "Back" }, profile: { username: "alice", language: "en" } }),
+    },
+    "@/contexts/pi-auth-context": { usePiAuth: () => ({ piUsername: "alice-pi" }) },
+    "@/lib/connect/data": { LANGUAGES: [] },
+    "@/lib/production-origins.mjs": {},
+    "./ui": { IconButton, Header, cx: () => "" },
+    "./feedback": {},
+    "./icons": {},
+    "./account-deletion-settings": {},
+    "./account-subscription-status": {},
+    "./call-safety-settings": { CallSafetySettings },
+  });
+  function find(node, predicate) {
+    if (!node || typeof node !== "object") return;
+    if (predicate(node)) return node;
+    return [node.props?.children].flat().map((child) => find(child, predicate)).find(Boolean);
+  }
+  const open = () => {};
+  const back = () => {};
+  const profile = ProfileView({ onOpenCallSecurity: open });
+  assert.equal(find(profile, (node) => node.type === CallSafetySettings), undefined);
+  assert.equal(find(profile, (node) => node.props?.onClick === open).type, "button");
+  const changedKey = { previous: "a".repeat(64), code: "b".repeat(64) };
+  const security = CallSecurityView({ peer: "bob", changedKey, onBack: back });
+  const settings = find(security, (node) => node.type === CallSafetySettings);
+  assert.equal(settings.props.username, "alice-pi");
+  assert.equal(settings.props.initialPeer, "bob");
+  assert.equal(settings.props.changedKey, changedKey);
+  assert.equal(settings.props.accountLinked, true);
+  assert.equal(find(security, (node) => node.type === Header).props.left.props.onClick, back);
+});
