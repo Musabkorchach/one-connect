@@ -21,6 +21,7 @@ import { LANGUAGES, fileToAvatar, type LangId, type UserStatus } from "@/lib/con
 import { IconLogout } from "./icons";
 import { usePiAuth } from "@/contexts/pi-auth-context";
 import { AccountDeletionSettings } from "./account-deletion-settings";
+import { A2uTestnetConsent } from "./a2u-testnet-consent";
 import { AccountSubscriptionStatus } from "./account-subscription-status";
 import { CallSafetySettings } from "./call-safety-settings";
 import { productionPiNetOrigin } from "@/lib/production-origins.mjs";
@@ -191,6 +192,9 @@ export function ProfileView({ onOpenCallSecurity }: { onOpenCallSecurity: () => 
         </button>
       </div>
 
+      {sessionToken && !PI_NETWORK_CONFIG.PRODUCTION_REVIEW && (
+        <A2uTestnetConsent key={sessionToken} sessionToken={sessionToken} language={profile.language} />
+      )}
       {sessionToken && !PI_NETWORK_CONFIG.PRODUCTION_REVIEW && (
         <div className="mt-4 px-4">
           <AccountSubscriptionStatus sessionToken={sessionToken} language={profile.language} />

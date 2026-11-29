@@ -26,6 +26,7 @@ import { registerMailgunInboundRoutes } from "./mailgun-inbound-routes.js";
 import { registerPstnRoutes } from "./pstn-routes.js";
 import { registerPstnVoiceWebhook } from "./pstn-voice-webhook.js";
 import { registerTokenMetadataRoutes } from "./token-metadata-routes.js";
+import { a2uConsentSettings, registerA2uConsent } from "./pi-testnet-a2u-consent.js";
 import { productionSettings, restrictProductionRoutes } from "./production-context.js";
 
 import { assertLocalAccountBindingDatabase, createVerifyPiLogin, isAccountBindingEnabled, migrationRequired } from "./pi-login.js";
@@ -44,22 +45,29 @@ const isolatedCalls = callTest ?? callIntegration;
 dns.setServers(["8.8.8.8"]);
 
 const production = productionSettings(process.env);
+const a2uConsent = a2uConsentSettings(process.env);
+if (a2uConsent && (isolatedCalls || isAccountBindingEnabled(process.env))) {
+  throw new Error("A2U consent cannot run with other test modes.");
+}
 if (production && isolatedCalls) throw new Error("Production and call test modes cannot be combined.");
 const bindAccounts = Boolean(production) || (!isolatedCalls && isAccountBindingEnabled(process.env));
 const useSubscriptionFixtures = subscriptionProofMode(process.env, bindAccounts);
-const mongoClient = new MongoClient(production?.mongoUri ?? isolatedCalls?.uri ?? process.env.MONGODB_URI);
+const mongoClient = new MongoClient(production?.mongoUri ?? isolatedCalls?.uri ?? a2uConsent?.uri ?? process.env.MONGODB_URI);
 if (production && mongoClient.options.dbName !== production.database) {
   throw new Error("Production MongoDB URI must name its assigned database.");
 }
 if (isolatedCalls && mongoClient.options.dbName !== isolatedCalls.database) {
   throw new Error("Call test MongoDB URI must name its assigned test database.");
 }
+if (a2uConsent && mongoClient.options.dbName !== a2uConsent.database) {
+  throw new Error("A2U consent MongoDB URI must name its dedicated test database.");
+}
 if (bindAccounts && !production) assertLocalAccountBindingDatabase(mongoClient.options);
 
 await mongoClient.connect();
 console.log("MongoDB connected successfully");
 
-const db = mongoClient.db(production?.database ?? isolatedCalls?.database ?? "oneconnect");
+const db = mongoClient.db(production?.database ?? isolatedCalls?.database ?? a2uConsent?.database ?? "oneconnect");
 if (production) {
   // Existing peer lookups use the verified handle. An ambiguous handle must
   // never select a different UID or take over an existing account.
@@ -204,7 +212,7 @@ const allowedStateKeys = new Set([
   "phone-contacts",
 ]);
 
-const allowedOrigins = production ? production.origins : isolatedCalls ? [isolatedCalls.origin] : [
+const allowedOrigins = production ? production.origins : isolatedCalls ? [isolatedCalls.origin] : a2uConsent ? [a2uConsent.origin] : [
   process.env.FRONTEND_URL,
   ...(process.env.CORS_EXTRA_ORIGINS || "")
     .split(",")
@@ -216,7 +224,7 @@ const allowedOrigins = production ? production.origins : isolatedCalls ? [isolat
   "https://demo-kzmpbl6a30a2bigtxrna.vusercontent.net",
   "http://localhost:3000",
 ].filter(Boolean);
-const testnetSubscriptionsEnabled = !production && !isolatedCalls && process.env.PI_TESTNET_SUBSCRIPTION_SERVICE_ID === "460";
+const testnetSubscriptionsEnabled = !production && !isolatedCalls && !a2uConsent && process.env.PI_TESTNET_SUBSCRIPTION_SERVICE_ID === "460";
 const app = express();
 const httpServer = createServer(app);
 const io = new Server(httpServer, {
@@ -224,7 +232,7 @@ const io = new Server(httpServer, {
     origin: allowedOrigins,
     credentials: true,
   },
-  ...((production || isolatedCalls) && {
+  ...((production || isolatedCalls || a2uConsent) && {
     allowRequest: (req, callback) => callback(null, allowedOrigins.includes(req.headers.origin)),
   }),
 });
@@ -233,7 +241,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
 // Middleware
-if (production || callIntegration) app.use((req, res, next) => {
+if (production || callIntegration || a2uConsent) app.use((req, res, next) => {
   if (req.method === "GET" && req.path === "/health") return next();
   if (!allowedOrigins.includes(req.headers.origin)) return res.sendStatus(403);
   next();
@@ -1575,7 +1583,7 @@ function emailForUser(record, username, accountId) {
   };
 }
 
-if (!production && !isolatedCalls) await registerMailgunInboundRoutes({
+if (!production && !isolatedCalls && !a2uConsent) await registerMailgunInboundRoutes({
   app,
   db,
   writeAccount,
@@ -1585,7 +1593,7 @@ if (!production && !isolatedCalls) await registerMailgunInboundRoutes({
   emailAttachmentsBucket,
 });
 
-if (!production && !isolatedCalls) await registerPstnRoutes({
+if (!production && !isolatedCalls && !a2uConsent) await registerPstnRoutes({
   app,
   db,
   writeAccount,
@@ -1594,14 +1602,14 @@ if (!production && !isolatedCalls) await registerPstnRoutes({
   normalizeMessagingUsername,
 });
 
-if (!production && !isolatedCalls) registerPstnVoiceWebhook({
+if (!production && !isolatedCalls && !a2uConsent) registerPstnVoiceWebhook({
   app,
   db,
   writeAccount,
   bindAccounts,
 });
 
-if (!production && !isolatedCalls) registerExternalEmailRoutes({
+if (!production && !isolatedCalls && !a2uConsent) registerExternalEmailRoutes({
   app,
   db,
   writeAccount,
@@ -2606,6 +2614,9 @@ app.post("/api/auth/verify", express.json(), createVerifyPiLogin({
   db, emailUsersCollection, users, userSessions,
   normalizeMessagingUsername, bindAccounts, production: Boolean(production),
 }));
+registerA2uConsent({
+  app, settings: a2uConsent, db, authenticateSession, parseBody: express.json({ limit: "1kb" }),
+});
 // Revoke the current authenticated session
 app.post("/api/auth/logout", authenticateSession, (req, res) => {
   const sessionToken = req.headers.authorization.substring(7);

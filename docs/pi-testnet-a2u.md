@@ -1,0 +1,7 @@
+# One Connect A2U consent on Pi Testnet
+
+The profile consent control is disabled by default. To make it available, use a separate API deployment and sessions for the linked Pi Testnet registration. Do not enable the feature on the shared one-connect API or on Production.
+
+- In the isolated API process, set `ONECONNECT_DEPLOYMENT=a2u-consent-testnet`, `ONECONNECT_A2U_CONSENT_APP_ID=6a80de1475acca4bf9f280aa`, and `ONECONNECT_A2U_CONSENT_CAMPAIGN` to the stable campaign identifier. Provide `ONECONNECT_A2U_CONSENT_MONGODB_URI` using a credential scoped to `oneconnect_a2u_consent_testnet`. Do not provide a shared, Production or payout-runner database URI. Keep payout creation unset.
+- For the frontend registered to that Pi Testnet app, set `NEXT_PUBLIC_ONECONNECT_A2U_CONSENT_APP_ID=6a80de1475acca4bf9f280aa`. Set `NEXT_PUBLIC_ONECONNECT_A2U_CONSENT_API_ORIGIN` and `NEXT_PUBLIC_ONECONNECT_API_URL` to the same dedicated HTTPS API origin. Point `NEXT_PUBLIC_ONECONNECT_WS_URL` to the same isolated service so the browser does not use a shared backend. Verify the registered frontend origin in Pi Developer Portal before enabling the settings. The allowed frontend is the Testnet origin in `lib/pi-testnet-a2u-consent.mjs`.
+- Participants sign in to that Testnet app, then explicitly agree in Profile. The API stores the first consent time per campaign and verified session UID in `a2u_testnet_consents`. The response contains only the consent state. Consent does not enroll recipients or transfer funds.

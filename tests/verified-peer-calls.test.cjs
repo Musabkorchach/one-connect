@@ -580,6 +580,7 @@ test("Profile links to call security without mounting the safety code form", () 
     "./feedback": {},
     "./icons": {},
     "./account-deletion-settings": {},
+    "./a2u-testnet-consent": { A2uTestnetConsent: () => null },
     "./account-subscription-status": {},
     "./call-safety-settings": { CallSafetySettings },
   });

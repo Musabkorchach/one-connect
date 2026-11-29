@@ -94,6 +94,7 @@ function mount({ origin = "https://demo-kzmpbl6a30a2bigtxrna.vusercontent.net", 
     "@/contexts/connect-context": { useConnect: () => ({ t: { profileTitle: "Profil" },
       profile: { username: "pioneer", displayName: "Pioneer", language: "fr" } }) },
     "@/contexts/pi-auth-context": { usePiAuth: () => auth }, "@/lib/connect/data": { LANGUAGES: [] },
+    "./a2u-testnet-consent": { A2uTestnetConsent: () => null },
     "./account-subscription-status": status, "./ui": ui, "./icons": {}, "./feedback": {},
     "./call-safety-settings": { CallSafetySettings: "call-safety-settings" },
     "./account-deletion-settings": { AccountDeletionSettings: "account-deletion-settings" },
@@ -101,7 +102,7 @@ function mount({ origin = "https://demo-kzmpbl6a30a2bigtxrna.vusercontent.net", 
     "@/lib/production-origins.mjs": {},
     "@/lib/system-config": { PI_NETWORK_CONFIG: { PRODUCTION_REVIEW: false } },
   })[name], profile, browse, undefined, { env: {} });
-  const entry = nodes(profile.ProfileView()).find(node => node.type === status.AccountSubscriptionStatus);
+  const entry = nodes(profile.ProfileView({ onOpenCallSecurity: () => {} })).find(node => node.type === status.AccountSubscriptionStatus);
   assert.ok(entry, "production ProfileView mounts the subscription component");
   const render = () => {
     cursor = 0;

@@ -1,0 +1,47 @@
+import { consentAppId, consentEndpoint, consentTestnetOrigin } from "../lib/pi-testnet-a2u-consent.mjs";
+
+export const consentDatabase = "oneconnect_a2u_consent_testnet";
+
+export function a2uConsentSettings(env) {
+  if (env.ONECONNECT_DEPLOYMENT !== "a2u-consent-testnet") return null;
+  const uri = env.ONECONNECT_A2U_CONSENT_MONGODB_URI;
+  const campaign = env.ONECONNECT_A2U_CONSENT_CAMPAIGN;
+  if (env.ONECONNECT_A2U_CONSENT_APP_ID !== consentAppId ||
+      !uri || env.MONGODB_URI || env.ONECONNECT_PRODUCTION_MONGODB_URI ||
+      env.ONECONNECT_A2U_MONGODB_URI || env.ONECONNECT_A2U_ALLOW_CREATE ||
+      typeof campaign !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(campaign)) {
+    throw new Error("A2U consent requires a dedicated Testnet campaign and database.");
+  }
+  return { uri, campaign, database: consentDatabase, origin: consentTestnetOrigin };
+}
+
+export function registerA2uConsent({ app, settings, db, authenticateSession, parseBody }) {
+  if (!settings) return;
+  if (db.databaseName !== consentDatabase) throw new Error("Invalid database for Testnet consent.");
+  const consents = db.collection("a2u_testnet_consents");
+  app.post(consentEndpoint, (req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    if (req.get("origin") !== settings.origin) return res.sendStatus(403);
+    next();
+  }, authenticateSession, parseBody, async (req, res) => {
+    const uid = req.user?.verifiedPiUid;
+    if (typeof uid !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) return res.sendStatus(403);
+    if (req.body?.accept !== true) return res.sendStatus(400);
+
+    const id = { campaign: settings.campaign, uid };
+    try {
+      try {
+        await consents.updateOne({ _id: id }, {
+          $setOnInsert: { consentedAt: new Date(), appId: consentAppId },
+        }, { upsert: true, writeConcern: { w: "majority" } });
+      } catch (error) {
+        if (error.code !== 11000 || !await consents.findOne({ _id: id }, {
+          projection: { _id: 1 }, readConcern: { level: "majority" },
+        })) throw error;
+      }
+      return res.json({ consented: true });
+    } catch {
+      return res.sendStatus(503);
+    }
+  });
+}
