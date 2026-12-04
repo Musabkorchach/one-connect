@@ -16,6 +16,7 @@ import {
 } from "./icons";
 import { LANGUAGES, fileToAvatar, type LangId, type UserStatus } from "@/lib/connect/data";
 import { IconLogout } from "./icons";
+import { A2uTestnetConsent } from "./a2u-testnet-consent";
 import { usePiAuth } from "@/contexts/pi-auth-context";
 import { AccountSubscriptionStatus } from "./account-subscription-status";
 
@@ -122,6 +123,8 @@ export function ProfileView() {
           <AccountSubscriptionStatus sessionToken={sessionToken} language={profile.language} />
         </div>
       )}
+
+      {sessionToken && <A2uTestnetConsent key={sessionToken} language={profile.language} />}
 
       {/* about */}
       <div className="mt-4 px-4">
