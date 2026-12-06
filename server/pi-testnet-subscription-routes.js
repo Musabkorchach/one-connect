@@ -72,6 +72,25 @@ export function registerPiTestnetSubscriptions({ app, db, authenticateSession, s
       cancelableAttemptId: reserved && !row.pending && !row.intent.submitting ? row.intent.id : null });
   }));
 
+  app.post(path + "/diagnostic", authenticateSession, async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const uid = req.user?.verifiedPiUid;
+    if (!uid || req.user.accountId || !sessionIsCurrent(req)) {
+      return res.status(403).json({ stage: "session" });
+    }
+    try {
+      if (!(await provider.service()).active) return res.status(409).json({ stage: "plan" });
+    } catch {
+      return res.status(503).json({ stage: "plan" });
+    }
+    const code = await verifyPiIdentity(req.body?.accessToken, uid);
+    if (code) {
+      return res.status(code === "WALLET_PI_UNAVAILABLE" ? 503 : 403).json({ stage: "identity", code });
+    }
+    if (!sessionIsCurrent(req)) return res.status(403).json({ stage: "session" });
+    return res.json({ stage: "passed", identityMatches: true });
+  });
+
   app.post(path + "/prepare", authenticateSession, route(async (req, res, uid) => {
     if (req.body?.protocol !== 2) {
       return res.status(426).json({ code: "PI_TESTNET_SUBSCRIPTION_CLIENT_UPDATE_REQUIRED" });

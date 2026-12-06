@@ -23,6 +23,54 @@ const walletFailures = new Set<string>([...walletResponseErrors.values(), "walle
 function isWalletFailure(code: string): code is WalletFailure {
   return walletFailures.has(code);
 }
+
+function SubscriptionDiagnostic({ token, language }: { token: string; language: LangId }) {
+  const [report, setReport] = useState("");
+  const [busy, setBusy] = useState(false);
+  const arabic = language === "ar";
+
+  async function check() {
+    setBusy(true);
+    let stage = "sdk";
+    try {
+      const pi = window.Pi;
+      if (typeof pi?.authenticate !== "function" ||
+          typeof pi.SmartContract?.Subscription?.subscribe !== "function") return setReport(stage);
+      stage = "authenticate";
+      const { accessToken } = await pi.authenticate(["username", "payments"], () => {});
+      if (!accessToken) return setReport(stage);
+      stage = "network";
+      const response = await fetch(endpoint + "/diagnostic", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        body: JSON.stringify({ accessToken }),
+        cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15000),
+      });
+      const result = await response.json().catch(() => null);
+      const serverStage = result?.stage;
+      if (response.ok && serverStage === "passed" && result.identityMatches === true) {
+        return setReport(arabic ? "تطابقت هوية الجلسة مع Pi" : "Pi session identity matched");
+      }
+      const label = ["session", "plan", "identity"].includes(serverStage) ? serverStage : "http";
+      const code = walletResponseErrors.has(result?.code) ? " " + result.code : "";
+      setReport(label + " · HTTP " + response.status + code);
+    } catch {
+      setReport(stage);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div>
+      <Button type="button" variant="outline" disabled={busy} onClick={() => void check()}>
+        {arabic ? "فحص الاشتراك دون معاملة" : "Check subscription without a transaction"}
+      </Button>
+      {report && <p role="status">{report}</p>}
+    </div>
+  );
+}
+
 type Status = {
   plan: { active: boolean; network: string; serviceId: string };
   wallet: string | null;
@@ -65,17 +113,24 @@ async function request<T>(token: string, path = "", body?: object, signal?: Abor
 export function AccountSubscriptionStatus({ sessionToken, language }: { sessionToken: string; language: LangId }) {
   const { isCurrentSession, piSdkReady } = usePiAuth();
   if (typeof window === "undefined" || !isCurrentSession(sessionToken)) return null;
+  const origin = window.location.origin;
+  const diagnostic = process.env.NEXT_PUBLIC_PI_TESTNET_SUBSCRIPTION_DIAGNOSTIC === "1" &&
+    (origin === "https://oneconnect1066.pinet.com" ||
+      origin === "https://one-connect-git-develop-musabkorchachs-projects.vercel.app") &&
+    <SubscriptionDiagnostic key={sessionToken} token={sessionToken} language={language} />;
   const serviceId = resolveTestnetSubscriptionServiceId(
-    window.location.origin,
+    origin,
     process.env.NEXT_PUBLIC_PI_TESTNET_SUBSCRIPTION_SERVICE_ID,
   );
   if (!serviceId) return (
     <SubscriptionCard language={language}>
       <p role="status" className="text-sm">{subscriptionCopy(language).context}</p>
+      {diagnostic}
     </SubscriptionCard>
   );
-  return <SubscriptionPanel key={sessionToken} token={sessionToken} language={language} serviceId={serviceId}
+  const panel = <SubscriptionPanel key={sessionToken} token={sessionToken} language={language} serviceId={serviceId}
     isCurrentSession={isCurrentSession} piSdkReady={piSdkReady} />;
+  return diagnostic ? <>{panel}{diagnostic}</> : panel;
 }
 
 function subscriptionCopy(language: LangId) {

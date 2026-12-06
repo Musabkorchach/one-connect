@@ -21,17 +21,19 @@ const plan = { plan: { active: true, network: "Pi Testnet", serviceId: "460" }, 
 function nodes(element) {
   if (Array.isArray(element)) return element.flatMap(nodes);
   if (element == null || typeof element === "boolean") return [];
-  if (element.type?.name === "SubscriptionCard") return nodes(element.type(element.props));
+  if (["SubscriptionCard", "SubscriptionDiagnostic"].includes(element.type?.name)) {
+    return nodes(element.type(element.props));
+  }
   return typeof element === "object" ? [element, ...nodes(element.props?.children)] : [element];
 }
 
 function mount({ origin = "https://demo-kzmpbl6a30a2bigtxrna.vusercontent.net", serviceId,
   response = [200, plan], piSdkReady = true,
   prepareResponse = [403, "WALLET_ADDRESS_MISMATCH"], authorize = async () => ({ accessToken: "pi-token" }),
-  sdkFailure } = {}) {
+  sdkFailure, diagnostic = false } = {}) {
   const auth = { sessionToken: "production-session", isCurrentSession: token => token === "production-session",
     subscriptionStatusSupported: false, privateDataOwner: null, sdk: null, piSdkReady };
-  const calls = { scopes: [], prepares: [], subscriptions: 0, modes: [], starts: [], releases: [], confirmations: [] };
+  const calls = { scopes: [], diagnostics: [], prepares: [], subscriptions: 0, modes: [], starts: [], releases: [], confirmations: [] };
   const hash = "a".repeat(64);
   const browse = { location: { origin }, Pi: {
     async authenticate(scopes) { calls.scopes.push(scopes); return authorize(); },
@@ -68,6 +70,11 @@ function mount({ origin = "https://demo-kzmpbl6a30a2bigtxrna.vusercontent.net", 
   })[name], status, browse, async (url, { method, headers, body }) => {
     requests++;
     assert.equal(headers.Authorization, "Bearer production-session");
+    if (url.endsWith("/diagnostic")) {
+      assert.equal(method, "POST");
+      calls.diagnostics.push(JSON.parse(body));
+      return { ok: true, json: async () => ({ stage: "passed", identityMatches: true }) };
+    }
     if (url.endsWith("/prepare")) {
       assert.equal(method, "POST");
       calls.prepares.push(JSON.parse(body));
@@ -87,14 +94,16 @@ function mount({ origin = "https://demo-kzmpbl6a30a2bigtxrna.vusercontent.net", 
     }
     assert.equal(method, "GET");
     return { ok: response[0] === 200, status: response[0], json: async () => response[1] };
-  }, { env: { NEXT_PUBLIC_PI_TESTNET_SUBSCRIPTION_SERVICE_ID: serviceId } });
+  }, { env: { NEXT_PUBLIC_PI_TESTNET_SUBSCRIPTION_SERVICE_ID: serviceId,
+    NEXT_PUBLIC_PI_TESTNET_SUBSCRIPTION_DIAGNOSTIC: diagnostic ? "1" : undefined } });
   const profile = {};
   loadProfile(name => ({
     react: { useState: initial => [initial, () => {}] }, "react/jsx-runtime": { jsx, jsxs: jsx },
     "@/contexts/connect-context": { useConnect: () => ({ t: { profileTitle: "Profil" },
       profile: { username: "pioneer", displayName: "Pioneer", language: "fr" } }) },
     "@/contexts/pi-auth-context": { usePiAuth: () => auth }, "@/lib/connect/data": { LANGUAGES: [] },
-    "./account-subscription-status": status, "./ui": ui, "./icons": {}, "./feedback": {},
+    "./account-subscription-status": status, "./a2u-testnet-consent": { A2uTestnetConsent: () => null },
+    "./ui": ui, "./icons": {}, "./feedback": {},
   })[name], profile, browse);
   const entry = nodes(profile.ProfileView()).find(node => node.type === status.AccountSubscriptionStatus);
   assert.ok(entry, "production ProfileView mounts the subscription component");
@@ -110,6 +119,21 @@ function mount({ origin = "https://demo-kzmpbl6a30a2bigtxrna.vusercontent.net", 
 }
 
 const settle = () => new Promise(setImmediate);
+
+test("the 1066 diagnostic checks identity without preparing, starting or simulating", async () => {
+  const view = mount({ origin: "https://oneconnect1066.pinet.com", diagnostic: true });
+  const button = view.first.find(node => node.type === "button" &&
+    node.props.children === "Check subscription without a transaction");
+  assert.ok(button);
+  button.props.onClick();
+  await settle();
+  assert.deepEqual(view.calls.scopes, [["username", "payments"]]);
+  assert.deepEqual(view.calls.diagnostics, [{ accessToken: "pi-token" }]);
+  assert.equal(view.calls.prepares.length, 0);
+  assert.equal(view.calls.starts.length, 0);
+  assert.equal(view.calls.subscriptions, 0);
+  assert.ok(view.render().includes("Pi session identity matched"));
+});
 
 test("ordinary Profil shows the subscription card and status without experimental account mode or SDKLite", async () => {
   const app = mount();

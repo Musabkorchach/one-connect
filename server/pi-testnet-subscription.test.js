@@ -95,6 +95,31 @@ test("prepare verifies Pi identity without requiring a wallet address from Pi", 
   assert.equal(writes, 1);
 });
 
+test("the diagnostic checks the prepare identity without touching the wallet registry", async (t) => {
+  const handlers = new Map();
+  const compare = t.mock.method(globalThis, "fetch", async (_url, { headers }) =>
+    Response.json({ uid: headers.Authorization === "Bearer match" ? "verified-uid" : "other-uid" }));
+  registerPiTestnetSubscriptions({
+    app: { get() {}, post: (path, _auth, fn) => handlers.set(path, fn) },
+    db: { collection: () => new Proxy({}, { get: () => assert.fail("registry was touched") }) },
+    authenticateSession() {}, sessionIsCurrent: () => true,
+    provider: { service: async () => ({ active: true }) },
+  });
+  const diagnostic = handlers.get("/api/pi-testnet/subscription/diagnostic");
+  for (const [accessToken, verifiedPiUid, expectedStatus, expectedStage] of [
+    ["match", "verified-uid", 200, "passed"],
+    ["mismatch", "verified-uid", 403, "identity"],
+    ["match", null, 403, "session"],
+  ]) {
+    const reply = { code: 200, set() {}, status(code) { this.code = code; return this; },
+      json(value) { this.body = value; } };
+    await diagnostic({ user: { verifiedPiUid }, body: { accessToken } }, reply);
+    assert.equal(reply.code, expectedStatus);
+    assert.equal(reply.body.stage, expectedStage);
+  }
+  assert.equal(compare.mock.callCount(), 2);
+});
+
 test("a second verified Pi account cannot reserve a wallet held by another account", async (t) => {
   const handlers = new Map();
   const app = { get() {}, post: (path, _auth, fn) => handlers.set(path, fn) };
