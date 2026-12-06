@@ -19,6 +19,8 @@ test("completion reuses consent, verifies the same Pi identity and persists one 
       user: { wallet_address: "fixture-value" } },
     second: { uid: "second" }, outsider: { uid: "outsider", wallet_address: address },
     "first-wallet": { uid: "first", wallet_address: address },
+    "without-wallet-scope": { uid: "first", credentials: { scopes: ["username"] } },
+    "invalid-scope-list": { uid: "first", credentials: { scopes: null } },
     "second-wallet": { uid: "second", wallet_address: address },
     "missing-wallet": { uid: "first", wallet_address: missingAccount },
   };
@@ -97,11 +99,19 @@ test("completion reuses consent, verifies the same Pi identity and persists one 
   await expected(await complete("first", "rejected"), 403, "identity_mismatch");
   await expected(await complete("first", "second-wallet"), 403, "identity_mismatch");
   await expected(await complete("first", "first"), 422, "wallet_unverified");
+  await expected(await complete("first", "without-wallet-scope"), 422, "wallet_unverified");
+  await expected(await complete("first", "invalid-scope-list"), 422, "wallet_unverified");
   assert.deepEqual(diagnostic.mock.calls.map(call => call.arguments), [
-    ["A2U registration Pi wallet response", JSON.stringify({ status: 401, fields: [] })],
-    ["A2U registration Pi wallet response", JSON.stringify({ status: 200, fields: ["uid", "wallet_address"] })],
+    ["A2U registration Pi wallet response", JSON.stringify({ status: 401, fields: [], walletScope: "unreadable" })],
     ["A2U registration Pi wallet response",
-      JSON.stringify({ status: 200, fields: ["uid", "credentials", "credentials.scopes", "user.wallet_address"] })],
+      JSON.stringify({ status: 200, fields: ["uid", "wallet_address"], walletScope: "unreadable" })],
+    ["A2U registration Pi wallet response",
+      JSON.stringify({ status: 200, fields: ["uid", "credentials", "credentials.scopes", "user.wallet_address"],
+        walletScope: "granted" })],
+    ["A2U registration Pi wallet response",
+      JSON.stringify({ status: 200, fields: ["uid", "credentials", "credentials.scopes"], walletScope: "missing" })],
+    ["A2U registration Pi wallet response",
+      JSON.stringify({ status: 200, fields: ["uid", "credentials", "credentials.scopes"], walletScope: "unreadable" })],
   ]);
   await expected(await complete("first", "missing-wallet"), 422, "wallet_not_on_testnet");
   assert.equal(writes, 0);

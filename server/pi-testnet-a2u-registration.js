@@ -17,7 +17,11 @@ function logWalletResponse(status, response) {
     }
     return true;
   });
-  console.info("A2U registration Pi wallet response", JSON.stringify({ status, fields }));
+  const scopes = response?.credentials?.scopes;
+  const walletScope = Array.isArray(scopes) && scopes.every(scope => typeof scope === "string")
+    ? (scopes.includes("wallet_address") ? "granted" : "missing")
+    : "unreadable";
+  console.info("A2U registration Pi wallet response", JSON.stringify({ status, fields, walletScope }));
 }
 
 export function registerA2uRegistration({ app, settings, db, parseBody, authenticateSession, verifyFetch, horizonFetch }) {
