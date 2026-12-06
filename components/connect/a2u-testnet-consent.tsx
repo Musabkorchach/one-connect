@@ -51,23 +51,26 @@ async function registrationSession(apiOrigin: string, signal?: AbortSignal) {
 }
 
 async function registrationRequest(apiOrigin: string, path: "/status" | "/complete", sessionToken: string,
-  signal?: AbortSignal, accessToken?: string): Promise<RegistrationState> {
+  signal?: AbortSignal, accessToken?: string): Promise<{ state: RegistrationState; handoffAvailable?: boolean }> {
   const response = await fetch(apiOrigin + registrationEndpoint + path, {
     method: "POST", headers: { Authorization: "Bearer " + sessionToken, "Content-Type": "application/json" },
     body: accessToken ? JSON.stringify({ accessToken }) : undefined,
     redirect: "error", cache: "no-store", signal,
   });
-  const state: unknown = (await response.json().catch(() => null))?.state;
+  const result = await response.json().catch(() => null);
+  const state: unknown = result?.state;
   if (state === "wallet_required" || state === "registered" || state === "consent_missing" ||
       state === "identity_mismatch" || state === "wallet_unverified" || state === "wallet_not_on_testnet" ||
-      state === "wallet_in_use") return state;
-  return "unavailable";
+      state === "wallet_in_use") return { state, handoffAvailable: result.handoffAvailable === true };
+  return { state: "unavailable" };
 }
 
 function A2uRegistration({ apiOrigin, language }: { apiOrigin: string; language: LangId }) {
   const labels = registrationCopy[language === "ar" ? "ar" : "en"];
   const [state, setState] = useState<RegistrationState>("checking");
   const [busy, setBusy] = useState(false);
+  const [handoffAvailable, setHandoffAvailable] = useState(false);
+  const [handoffCode, setHandoffCode] = useState<string>();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -76,7 +79,10 @@ function A2uRegistration({ apiOrigin, language }: { apiOrigin: string; language:
       try {
         const session = await registrationSession(apiOrigin, signal);
         const result = await registrationRequest(apiOrigin, "/status", session, signal);
-        if (!signal.aborted) setState(result);
+        if (!signal.aborted) {
+          setState(result.state);
+          setHandoffAvailable(result.handoffAvailable === true);
+        }
       } catch {
         if (!signal.aborted) setState("unavailable");
       }
@@ -87,12 +93,36 @@ function A2uRegistration({ apiOrigin, language }: { apiOrigin: string; language:
   async function complete() {
     setBusy(true);
     try {
-      const state = await registrationRequest(apiOrigin, "/status", await registrationSession(apiOrigin));
+      const { state } = await registrationRequest(apiOrigin, "/status", await registrationSession(apiOrigin));
       if (state !== "wallet_required") return setState(state);
       const { accessToken } = await Pi.authenticate(["wallet_address"], () => {});
       if (!accessToken) return setState("wallet_authorization_missing");
       const session = await registrationSession(apiOrigin);
-      setState(await registrationRequest(apiOrigin, "/complete", session, undefined, accessToken));
+      setState((await registrationRequest(apiOrigin, "/complete", session, undefined, accessToken)).state);
+    } catch {
+      setState("unavailable");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createHandoff() {
+    setBusy(true);
+    setHandoffCode(undefined);
+    try {
+      const session = await registrationSession(apiOrigin);
+      const response = await fetch(apiOrigin + registrationEndpoint + "/handoff", {
+        method: "POST", headers: { Authorization: "Bearer " + session },
+        redirect: "error", cache: "no-store",
+      });
+      if (response.status === 403) {
+        setHandoffAvailable(false);
+        return setState("consent_missing");
+      }
+      if (!response.ok) throw new Error();
+      const { code } = await response.json();
+      if (typeof code !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(code)) throw new Error();
+      setHandoffCode(code);
     } catch {
       setState("unavailable");
     } finally {
@@ -108,6 +138,12 @@ function A2uRegistration({ apiOrigin, language }: { apiOrigin: string; language:
           {labels.action}
         </Button>
       )}
+      {handoffAvailable && (
+        <Button type="button" variant="outline" disabled={busy} onClick={() => void createHandoff()}>
+          {language === "ar" ? "إنشاء رمز تسليم للمشغّل" : "Create operator handoff code"}
+        </Button>
+      )}
+      {handoffCode && <p role="status" dir="ltr" className="break-all font-mono">{handoffCode}</p>}
     </section>
   );
 }

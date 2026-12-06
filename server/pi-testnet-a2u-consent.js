@@ -7,14 +7,16 @@ export function a2uConsentSettings(env) {
   const uri = env.ONECONNECT_A2U_CONSENT_MONGODB_URI;
   const campaign = env.ONECONNECT_A2U_CONSENT_CAMPAIGN;
   const registrationEnabled = env.ONECONNECT_A2U_REGISTRATION_COMPLETION === "1";
+  const handoffKey = env.ONECONNECT_A2U_UID_HANDOFF_KEY;
   if (env.ONECONNECT_A2U_CONSENT_APP_ID !== consentAppId ||
       !uri || env.MONGODB_URI || env.ONECONNECT_PRODUCTION_MONGODB_URI ||
       env.ONECONNECT_A2U_MONGODB_URI || env.ONECONNECT_A2U_ALLOW_CREATE ||
       typeof campaign !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(campaign) ||
-      (registrationEnabled && campaign !== registrationCampaign)) {
+      (registrationEnabled && campaign !== registrationCampaign) ||
+      (handoffKey !== undefined && (!registrationEnabled || !/^[a-f0-9]{64}$/.test(handoffKey)))) {
     throw new Error("A2U consent requires a dedicated Testnet campaign and database.");
   }
-  return { uri, campaign, database: consentDatabase, origin: consentTestnetOrigin, registrationEnabled };
+  return { uri, campaign, database: consentDatabase, origin: consentTestnetOrigin, registrationEnabled, handoffKey };
 }
 
 export function registerA2uConsent({ app, settings, db, authenticateSession, parseBody }) {

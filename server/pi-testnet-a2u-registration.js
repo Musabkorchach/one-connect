@@ -1,4 +1,5 @@
 import { StrKey } from "@stellar/stellar-sdk";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { consentAppId, registrationCampaign, registrationEndpoint } from "../lib/pi-testnet-a2u-consent.mjs";
 import { consentDatabase } from "./pi-testnet-a2u-consent.js";
 
@@ -24,6 +25,9 @@ function logWalletResponse(status, response) {
   console.info("A2U registration Pi wallet response", JSON.stringify({ status, fields, walletScope }));
 }
 
+const handoffDurationMs = 5 * 60 * 1000;
+const hashCode = (code) => createHash("sha256").update(code).digest("hex");
+
 export function registerA2uRegistration({ app, settings, db, parseBody, authenticateSession, verifyFetch, horizonFetch }) {
   if (settings.campaign !== registrationCampaign || db.databaseName !== consentDatabase) {
     throw new Error("Invalid database or campaign for Testnet registration.");
@@ -46,11 +50,58 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
     try {
       const row = await readConsent(consentFilter(req.user.verifiedPiUid));
       if (!row) return res.status(403).json({ state: "consent_missing" });
-      return res.json({ state: isWallet(row[walletField]) ? "registered" : "wallet_required" });
+      return res.json({ state: isWallet(row[walletField]) ? "registered" : "wallet_required",
+        ...(settings.handoffKey && { handoffAvailable: true }) });
     } catch {
       return res.status(503).json({ state: "unavailable" });
     }
   });
+
+  if (settings.handoffKey) {
+    const handoffs = db.collection("a2u_testnet_uid_handoffs");
+    let expiryIndex;
+    const operatorKey = Buffer.from(settings.handoffKey, "hex");
+    function authenticateOperator(req, res, next) {
+      const key = /^Bearer ([a-f0-9]{64})$/.exec(req.get("Authorization") ?? "")?.[1];
+      if (req.get("Origin") || !key || !timingSafeEqual(Buffer.from(key, "hex"), operatorKey)) {
+        return res.sendStatus(401);
+      }
+      next();
+    }
+
+    app.post(registrationEndpoint + "/handoff", authenticateSession, async (req, res) => {
+      try {
+        const uid = req.user.verifiedPiUid;
+        if (!await readConsent(consentFilter(uid))) return res.status(403).json({ state: "consent_missing" });
+        expiryIndex ??= handoffs.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 })
+          .catch((error) => { expiryIndex = undefined; throw error; });
+        await expiryIndex;
+        const code = randomBytes(32).toString("base64url");
+        await handoffs.insertOne({
+          _id: hashCode(code), uid, appId: consentAppId, campaign: registrationCampaign,
+          expiresAt: new Date(Date.now() + handoffDurationMs),
+        }, { writeConcern: { w: "majority" } });
+        return res.json({ code });
+      } catch {
+        return res.sendStatus(503);
+      }
+    });
+
+    app.post(registrationEndpoint + "/handoff/redeem", authenticateOperator, parseBody, async (req, res) => {
+      const code = req.body?.code;
+      if (typeof code !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(code)) return res.sendStatus(400);
+      try {
+        const handoff = await handoffs.findOneAndDelete({
+          _id: hashCode(code), appId: consentAppId, campaign: registrationCampaign,
+          expiresAt: { $gt: new Date() },
+        }, { projection: { _id: 0, uid: 1 }, writeConcern: { w: "majority" } });
+        if (!handoff || !await readConsent(consentFilter(handoff.uid))) return res.sendStatus(404);
+        return res.json({ uid: handoff.uid });
+      } catch {
+        return res.sendStatus(503);
+      }
+    });
+  }
 
   app.post(registrationEndpoint + "/complete", authenticateSession, parseBody, async (req, res) => {
     const uid = req.user.verifiedPiUid;

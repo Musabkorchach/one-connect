@@ -3,6 +3,7 @@ import express from "express";
 import cors from "cors";
 import { registerA2uConsent } from "./pi-testnet-a2u-consent.js";
 import { registerA2uRegistration } from "./pi-testnet-a2u-registration.js";
+import { registrationEndpoint } from "../lib/pi-testnet-a2u-consent.mjs";
 
 export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizonFetch = fetch }) {
   const app = express();
@@ -21,6 +22,8 @@ export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizon
   app.get("/health", (_req, res) => res.sendStatus(200));
   app.use((req, res, next) => {
     res.set("Cache-Control", "no-store");
+    if (settings.registrationEnabled && settings.handoffKey && req.method === "POST" &&
+        req.path === registrationEndpoint + "/handoff/redeem" && !req.get("Origin")) return next();
     if (req.get("Origin") !== settings.origin) return res.sendStatus(403);
     next();
   });
