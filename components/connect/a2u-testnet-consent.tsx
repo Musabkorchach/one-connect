@@ -17,6 +17,7 @@ const registrationCopy = {
     action: "إكمال التسجيل", checking: "جارٍ التحقق من التسجيل", registered: "تم التسجيل",
     consent_missing: "لم يجد الخادم موافقة محفوظة لهذا الحساب في الحملة",
     identity_mismatch: "حساب Pi الذي فوّض قراءة المحفظة لا يطابق جلسة التسجيل",
+    wallet_authorization_missing: "لم يُرجع Pi رمز تفويض المحفظة",
     wallet_unverified: "لم يُرجع Pi عنوان محفظة موثّقًا لهذه الجلسة",
     wallet_not_on_testnet: "لم يُعثر على المحفظة على Testnet",
     wallet_in_use: "هذه المحفظة مرتبطة بتسجيل آخر في الحملة",
@@ -26,6 +27,7 @@ const registrationCopy = {
     action: "Complete registration", checking: "Checking registration", registered: "Registered",
     consent_missing: "No saved campaign consent was found for this account",
     identity_mismatch: "The Pi wallet authorization does not match the registration session",
+    wallet_authorization_missing: "Pi returned no wallet authorization token",
     wallet_unverified: "Pi returned no verified wallet address for this session",
     wallet_not_on_testnet: "The wallet was not found on Testnet",
     wallet_in_use: "This wallet is linked to another registration in this campaign",
@@ -88,7 +90,7 @@ function A2uRegistration({ apiOrigin, language }: { apiOrigin: string; language:
       const state = await registrationRequest(apiOrigin, "/status", await registrationSession(apiOrigin));
       if (state !== "wallet_required") return setState(state);
       const { accessToken } = await Pi.authenticate(["wallet_address"], () => {});
-      if (!accessToken) return setState("wallet_unverified");
+      if (!accessToken) return setState("wallet_authorization_missing");
       const session = await registrationSession(apiOrigin);
       setState(await registrationRequest(apiOrigin, "/complete", session, undefined, accessToken));
     } catch {

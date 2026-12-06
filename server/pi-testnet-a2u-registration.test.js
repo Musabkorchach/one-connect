@@ -9,12 +9,15 @@ import {
 } from "../lib/pi-testnet-a2u-consent.mjs";
 
 test("completion reuses consent, verifies the same Pi identity and persists one unique wallet", async (t) => {
+  const diagnostic = t.mock.method(console, "info", () => {});
   const address = Keypair.random().publicKey();
   const missingAccount = Keypair.random().publicKey();
   const consent = (uid) => ({ _id: { campaign: registrationCampaign, uid }, appId: consentAppId });
   const rows = new Map(["first", "second", "third", "fourth", "fifth", "sixth"].map(uid => [uid, consent(uid)]));
   const identities = {
-    first: { uid: "first" }, second: { uid: "second" }, outsider: { uid: "outsider", wallet_address: address },
+    first: { uid: "first", credentials: { scopes: ["wallet_address"], token: "never-log" },
+      user: { wallet_address: "fixture-value" } },
+    second: { uid: "second" }, outsider: { uid: "outsider", wallet_address: address },
     "first-wallet": { uid: "first", wallet_address: address },
     "second-wallet": { uid: "second", wallet_address: address },
     "missing-wallet": { uid: "first", wallet_address: missingAccount },
@@ -91,8 +94,15 @@ test("completion reuses consent, verifies the same Pi identity and persists one 
   await expected(await status("outsider"), 403, "consent_missing");
   await expected(await complete("outsider", "outsider"), 403, "consent_missing");
   await expected(await status("first"), 200, "wallet_required");
+  await expected(await complete("first", "rejected"), 403, "identity_mismatch");
   await expected(await complete("first", "second-wallet"), 403, "identity_mismatch");
   await expected(await complete("first", "first"), 422, "wallet_unverified");
+  assert.deepEqual(diagnostic.mock.calls.map(call => call.arguments), [
+    ["A2U registration Pi wallet response", JSON.stringify({ status: 401, fields: [] })],
+    ["A2U registration Pi wallet response", JSON.stringify({ status: 200, fields: ["uid", "wallet_address"] })],
+    ["A2U registration Pi wallet response",
+      JSON.stringify({ status: 200, fields: ["uid", "credentials", "credentials.scopes", "user.wallet_address"] })],
+  ]);
   await expected(await complete("first", "missing-wallet"), 422, "wallet_not_on_testnet");
   assert.equal(writes, 0);
 

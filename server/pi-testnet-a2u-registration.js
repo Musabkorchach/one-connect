@@ -5,6 +5,20 @@ import { consentDatabase } from "./pi-testnet-a2u-consent.js";
 const walletField = "testnetWalletAddress";
 const isWallet = (address) => typeof address === "string" && StrKey.isValidEd25519PublicKey(address);
 const requestOptions = () => ({ redirect: "error", signal: AbortSignal.timeout(8000) });
+const diagnosticFields = ["uid", "credentials", "credentials.scopes", "wallet_address", "walletAddress",
+  "user.wallet_address", "user.walletAddress", "wallet.address"];
+
+function logWalletResponse(status, response) {
+  const fields = diagnosticFields.filter(path => {
+    let node = response;
+    for (const key of path.split(".")) {
+      if (!node || typeof node !== "object" || !Object.hasOwn(node, key)) return false;
+      node = node[key];
+    }
+    return true;
+  });
+  console.info("A2U registration Pi wallet response", JSON.stringify({ status, fields }));
+}
 
 export function registerA2uRegistration({ app, settings, db, parseBody, authenticateSession, verifyFetch, horizonFetch }) {
   if (settings.campaign !== registrationCampaign || db.databaseName !== consentDatabase) {
@@ -47,16 +61,31 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
       const identity = await verifyFetch("https://api.minepi.com/v2/me", {
         ...requestOptions(), headers: { Authorization: "Bearer " + token },
       });
-      if (identity.status === 401 || identity.status === 403) {
+      if (!identity.ok) {
+        logWalletResponse(identity.status, null);
+        if (identity.status === 401 || identity.status === 403) {
+          return res.status(403).json({ state: "identity_mismatch" });
+        }
+        return res.status(503).json({ state: "unavailable" });
+      }
+      let me;
+      try {
+        me = await identity.json();
+      } catch {
+        logWalletResponse(identity.status, null);
+        return res.status(503).json({ state: "unavailable" });
+      }
+      if (me?.uid !== uid) {
+        logWalletResponse(identity.status, me);
         return res.status(403).json({ state: "identity_mismatch" });
       }
-      if (!identity.ok) return res.status(503).json({ state: "unavailable" });
-      const me = await identity.json();
-      if (me?.uid !== uid) return res.status(403).json({ state: "identity_mismatch" });
       if (isWallet(row[walletField])) return res.json({ state: "registered" });
 
       const wallet = me.wallet_address;
-      if (!isWallet(wallet)) return res.status(422).json({ state: "wallet_unverified" });
+      if (!isWallet(wallet)) {
+        logWalletResponse(identity.status, me);
+        return res.status(422).json({ state: "wallet_unverified" });
+      }
       const account = await horizonFetch("https://api.testnet.minepi.com/accounts/" + wallet, requestOptions());
       if (account.status === 404) return res.status(422).json({ state: "wallet_not_on_testnet" });
       if (!account.ok || (await account.json())?.account_id !== wallet) {
