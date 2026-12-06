@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { test } from "node:test";
 import { createA2uConsentApp } from "./pi-testnet-a2u-app.js";
@@ -28,11 +29,13 @@ test("a consented Pi session can issue a code only an authenticated operator can
           assert.match(row._id, /^[a-f0-9]{64}$/);
           handoffs.set(row._id, row);
         },
-        async findOneAndDelete(filter) {
+        async findOneAndUpdate(filter, update, options) {
           const row = handoffs.get(filter._id);
           if (!row || row.campaign !== filter.campaign || row.appId !== filter.appId ||
-              row.expiresAt <= filter.expiresAt.$gt) return null;
-          handoffs.delete(row._id);
+              row.expiresAt <= filter.expiresAt.$gt || row.redeemedAt) return null;
+          assert.deepEqual(filter.redeemedAt, { $exists: false });
+          assert.equal(options.returnDocument, "after");
+          Object.assign(row, update.$set);
           return { uid: row.uid };
         },
       };
@@ -76,7 +79,12 @@ test("a consented Pi session can issue a code only an authenticated operator can
   assert.deepEqual(responses.map(response => response.status).sort(), [200, 404]);
   const redeemed = responses.find(response => response.ok);
   assert.equal(redeemed.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await redeemed.json(), { uid: "consented-user" });
+  const { uid, proof } = await redeemed.json();
+  assert.equal(uid, "consented-user");
+  assert.match(proof, /^[A-Za-z0-9_-]{43}$/);
+  const redeemedRow = [...handoffs.values()].find(row => row.redeemedAt);
+  assert.equal(redeemedRow.proofHash, createHash("sha256").update(proof).digest("hex"));
+  assert.equal(redeemedRow.proof, undefined);
 
   const { code: expired } = await (await issue("consented-user")).json();
   for (const row of handoffs.values()) row.expiresAt = new Date(0);

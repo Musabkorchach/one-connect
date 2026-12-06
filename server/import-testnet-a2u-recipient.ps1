@@ -22,10 +22,12 @@ try {
         TimeoutSec = 15
     }
     $result = Invoke-RestMethod @request
-    if ($result.uid -isnot [string] -or $result.uid -cnotmatch '^[a-zA-Z0-9_-]{1,128}$') {
+    if ($result.uid -isnot [string] -or $result.uid -cnotmatch '^[a-zA-Z0-9_-]{1,128}$' -or
+        $result.proof -isnot [string] -or $result.proof -cnotmatch '^[A-Za-z0-9_-]{43}$') {
         throw 'Invalid handoff result'
     }
     $env:ONECONNECT_A2U_RECIPIENT_UIDS = $result.uid
+    $env:ONECONNECT_A2U_RECIPIENT_PROOF = $result.proof
     Write-Output 'UID_LOADED'
 } catch {
     Write-Output 'HANDOFF_FAILED'

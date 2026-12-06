@@ -91,12 +91,15 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
       const code = req.body?.code;
       if (typeof code !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(code)) return res.sendStatus(400);
       try {
-        const handoff = await handoffs.findOneAndDelete({
+        const now = new Date();
+        const proof = randomBytes(32).toString("base64url");
+        const handoff = await handoffs.findOneAndUpdate({
           _id: hashCode(code), appId: consentAppId, campaign: registrationCampaign,
-          expiresAt: { $gt: new Date() },
-        }, { projection: { _id: 0, uid: 1 }, writeConcern: { w: "majority" } });
+          expiresAt: { $gt: now }, redeemedAt: { $exists: false },
+        }, { $set: { redeemedAt: now, proofHash: hashCode(proof), expiresAt: new Date(+now + handoffDurationMs) } },
+        { returnDocument: "after", projection: { _id: 0, uid: 1 }, writeConcern: { w: "majority" } });
         if (!handoff || !await readConsent(consentFilter(handoff.uid))) return res.sendStatus(404);
-        return res.json({ uid: handoff.uid });
+        return res.json({ uid: handoff.uid, proof });
       } catch {
         return res.sendStatus(503);
       }
