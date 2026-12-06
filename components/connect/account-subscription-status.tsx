@@ -49,7 +49,25 @@ function SubscriptionDiagnostic({ token, language }: { token: string; language: 
       const result = await response.json().catch(() => null);
       const serverStage = result?.stage;
       if (response.ok && serverStage === "passed" && result.identityMatches === true) {
-        return setReport(arabic ? "تطابقت هوية الجلسة مع Pi" : "Pi session identity matched");
+        if (result.verifiedWalletFound === false) {
+          return setReport(arabic ? "لم يجد الخادم محفظة موثّقة لهذه الجلسة في Atlas"
+            : "No verified wallet found in Atlas for this session");
+        }
+        if (result.verifiedWalletFound !== true) {
+          return setReport(arabic ? "الخادم المنشور لا يعيد نتيجة فحص Atlas"
+            : "The deployed server did not return an Atlas check result");
+        }
+        const status: unknown = result.subscriptionStatus;
+        const states = arabic
+          ? { active: "نشط", expired: "منتهٍ", unknown: "غير معلوم", unavailable: "تعذّرت قراءة العقد" }
+          : { active: "Active", expired: "Expired", unknown: "Unknown", unavailable: "Contract read unavailable" };
+        const state = status === "active" || status === "expired" || status === "unknown"
+          ? states[status] : states.unavailable;
+        return setReport(arabic ? "وجد الخادم محفظة موثّقة في Atlas. حالة العقد: " + state
+          : "Verified wallet found in Atlas. Contract status: " + state);
+      }
+      if (serverStage === "registry") {
+        return setReport(arabic ? "تعذّرت قراءة سجل المحافظ في Atlas" : "Atlas wallet registry could not be read");
       }
       const label = ["session", "plan", "identity"].includes(serverStage) ? serverStage : "http";
       const code = walletResponseErrors.has(result?.code) ? " " + result.code : "";

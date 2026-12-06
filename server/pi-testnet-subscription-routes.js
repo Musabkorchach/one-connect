@@ -88,7 +88,26 @@ export function registerPiTestnetSubscriptions({ app, db, authenticateSession, s
       return res.status(code === "WALLET_PI_UNAVAILABLE" ? 503 : 403).json({ stage: "identity", code });
     }
     if (!sessionIsCurrent(req)) return res.status(403).json({ stage: "session" });
-    return res.json({ stage: "passed", identityMatches: true });
+    let wallet;
+    try {
+      wallet = await collection.findOne({ uid, verified: true }, { projection: { _id: 1 } });
+    } catch {
+      return res.status(503).json({ stage: "registry" });
+    }
+
+    let subscriptionStatus = null;
+    if (wallet) {
+      try {
+        const { status } = await provider.subscription(wallet._id);
+        subscriptionStatus = ["active", "expired", "unknown"].includes(status) ? status : "unavailable";
+      } catch {
+        subscriptionStatus = "unavailable";
+      }
+    }
+    if (!sessionIsCurrent(req)) return res.status(403).json({ stage: "session" });
+    return res.json({
+      stage: "passed", identityMatches: true, verifiedWalletFound: Boolean(wallet), subscriptionStatus,
+    });
   });
 
   app.post(path + "/prepare", authenticateSession, route(async (req, res, uid) => {

@@ -95,15 +95,35 @@ test("prepare verifies Pi identity without requiring a wallet address from Pi", 
   assert.equal(writes, 1);
 });
 
-test("the diagnostic checks the prepare identity without touching the wallet registry", async (t) => {
+test("the diagnostic only reads the current identity's verified wallet and reports the contract status", async (t) => {
   const handlers = new Map();
+  let lookup;
+  let reads = 0;
+  let contractReads = 0;
+  let contractStatus = "active";
   const compare = t.mock.method(globalThis, "fetch", async (_url, { headers }) =>
     Response.json({ uid: headers.Authorization === "Bearer match" ? "verified-uid" : "other-uid" }));
   registerPiTestnetSubscriptions({
     app: { get() {}, post: (path, _auth, fn) => handlers.set(path, fn) },
-    db: { collection: () => new Proxy({}, { get: () => assert.fail("registry was touched") }) },
+    db: { collection: () => ({
+      async findOne(filter, options) {
+        reads++;
+        assert.deepEqual(filter, { uid: "verified-uid", verified: true });
+        assert.deepEqual(options, { projection: { _id: 1 } });
+        if (lookup === "error") throw new Error("Atlas unavailable");
+        return lookup === "found" ? { _id: wallet } : null;
+      },
+    }) },
     authenticateSession() {}, sessionIsCurrent: () => true,
-    provider: { service: async () => ({ active: true }) },
+    provider: {
+      service: async () => ({ active: true }),
+      async subscription(address) {
+        contractReads++;
+        assert.equal(address, wallet);
+        if (contractStatus === "error") throw new Error("RPC unavailable");
+        return { status: contractStatus };
+      },
+    },
   });
   const diagnostic = handlers.get("/api/pi-testnet/subscription/diagnostic");
   for (const [accessToken, verifiedPiUid, expectedStatus, expectedStage] of [
@@ -118,6 +138,30 @@ test("the diagnostic checks the prepare identity without touching the wallet reg
     assert.equal(reply.body.stage, expectedStage);
   }
   assert.equal(compare.mock.callCount(), 2);
+  assert.equal(reads, 1);
+  assert.equal(contractReads, 0);
+
+  const run = async () => {
+    const reply = { code: 200, set() {}, status(code) { this.code = code; return this; },
+      json(value) { this.body = value; } };
+    await diagnostic({ user: { verifiedPiUid: "verified-uid" }, body: { accessToken: "match" } }, reply);
+    return reply;
+  };
+  assert.deepEqual((await run()).body, {
+    stage: "passed", identityMatches: true, verifiedWalletFound: false, subscriptionStatus: null,
+  });
+  lookup = "found";
+  for (const [status, expected] of [["active", "active"], ["unknown", "unknown"], ["error", "unavailable"]]) {
+    contractStatus = status;
+    assert.deepEqual((await run()).body, {
+      stage: "passed", identityMatches: true, verifiedWalletFound: true, subscriptionStatus: expected,
+    });
+  }
+  lookup = "error";
+  const failure = await run();
+  assert.equal(failure.code, 503);
+  assert.deepEqual(failure.body, { stage: "registry" });
+  assert.equal(contractReads, 3);
 });
 
 test("a second verified Pi account cannot reserve a wallet held by another account", async (t) => {

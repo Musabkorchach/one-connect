@@ -30,7 +30,9 @@ function nodes(element) {
 function mount({ origin = "https://demo-kzmpbl6a30a2bigtxrna.vusercontent.net", serviceId,
   response = [200, plan], piSdkReady = true,
   prepareResponse = [403, "WALLET_ADDRESS_MISMATCH"], authorize = async () => ({ accessToken: "pi-token" }),
-  sdkFailure, diagnostic = false } = {}) {
+  sdkFailure, diagnostic = false, diagnosticResult = {
+    stage: "passed", identityMatches: true, verifiedWalletFound: true, subscriptionStatus: "active",
+  } } = {}) {
   const auth = { sessionToken: "production-session", isCurrentSession: token => token === "production-session",
     subscriptionStatusSupported: false, privateDataOwner: null, sdk: null, piSdkReady };
   const calls = { scopes: [], diagnostics: [], prepares: [], subscriptions: 0, modes: [], starts: [], releases: [], confirmations: [] };
@@ -73,7 +75,7 @@ function mount({ origin = "https://demo-kzmpbl6a30a2bigtxrna.vusercontent.net", 
     if (url.endsWith("/diagnostic")) {
       assert.equal(method, "POST");
       calls.diagnostics.push(JSON.parse(body));
-      return { ok: true, json: async () => ({ stage: "passed", identityMatches: true }) };
+      return { ok: true, json: async () => diagnosticResult };
     }
     if (url.endsWith("/prepare")) {
       assert.equal(method, "POST");
@@ -132,7 +134,20 @@ test("the 1066 diagnostic checks identity without preparing, starting or simulat
   assert.equal(view.calls.prepares.length, 0);
   assert.equal(view.calls.starts.length, 0);
   assert.equal(view.calls.subscriptions, 0);
-  assert.ok(view.render().includes("Pi session identity matched"));
+  assert.ok(view.render().includes("Verified wallet found in Atlas. Contract status: Active"));
+});
+
+test("the 1066 diagnostic identifies a missing verified wallet without starting a subscription", async () => {
+  const view = mount({ origin: "https://oneconnect1066.pinet.com", diagnostic: true,
+    diagnosticResult: { stage: "passed", identityMatches: true, verifiedWalletFound: false, subscriptionStatus: null } });
+  const button = view.first.find(node => node.type === "button" &&
+    node.props.children === "Check subscription without a transaction");
+  button.props.onClick();
+  await settle();
+  assert.ok(view.render().includes("No verified wallet found in Atlas for this session"));
+  assert.equal(view.calls.prepares.length, 0);
+  assert.equal(view.calls.starts.length, 0);
+  assert.equal(view.calls.subscriptions, 0);
 });
 
 test("ordinary Profil shows the subscription card and status without experimental account mode or SDKLite", async () => {
