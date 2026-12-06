@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { API_URL } from "@/lib/api-client";
 import type { LangId } from "@/lib/connect/data";
-import { consentAppId, consentEndpoint, consentTestnetOrigin } from "@/lib/pi-testnet-a2u-consent.mjs";
+import { consentAppId, consentEndpoint, consentTestnetOrigin, registrationEndpoint } from "@/lib/pi-testnet-a2u-consent.mjs";
 import { Button } from "./ui";
 
 const copy = {
@@ -11,6 +11,104 @@ const copy = {
   fr: ["Test de versement Test-Pi", "J’accepte de participer à un test qui peut envoyer des Test-Pi à mon portefeuille.", "Accepter de participer", "Participation confirmée", "Impossible d’enregistrer votre accord. Reconnectez-vous ou réessayez."],
   ar: ["اختبار استقبال Test-Pi", "أوافق على المشاركة في اختبار قد يرسل Test-Pi إلى محفظتي.", "أوافق على المشاركة", "سُجّلت الموافقة", "تعذّر حفظ الموافقة. سجّل الدخول مجددًا أو أعد المحاولة."],
 } as const;
+
+const registrationCopy = {
+  ar: {
+    action: "إكمال التسجيل", checking: "جارٍ التحقق من التسجيل", registered: "تم التسجيل",
+    consent_missing: "لم يجد الخادم موافقة محفوظة لهذا الحساب في الحملة",
+    identity_mismatch: "حساب Pi الذي فوّض قراءة المحفظة لا يطابق جلسة التسجيل",
+    wallet_unverified: "لم يُرجع Pi عنوان محفظة موثّقًا لهذه الجلسة",
+    wallet_not_on_testnet: "لم يُعثر على المحفظة على Testnet",
+    wallet_in_use: "هذه المحفظة مرتبطة بتسجيل آخر في الحملة",
+    unavailable: "تعذّر التحقق من التسجيل الآن",
+  },
+  en: {
+    action: "Complete registration", checking: "Checking registration", registered: "Registered",
+    consent_missing: "No saved campaign consent was found for this account",
+    identity_mismatch: "The Pi wallet authorization does not match the registration session",
+    wallet_unverified: "Pi returned no verified wallet address for this session",
+    wallet_not_on_testnet: "The wallet was not found on Testnet",
+    wallet_in_use: "This wallet is linked to another registration in this campaign",
+    unavailable: "Registration could not be verified right now",
+  },
+} as const;
+
+type RegistrationState = keyof typeof registrationCopy.en | "wallet_required";
+
+async function registrationSession(apiOrigin: string, signal?: AbortSignal) {
+  const { accessToken } = await Pi.authenticate([], () => {});
+  if (!accessToken) throw new Error();
+  const response = await fetch(apiOrigin + "/api/auth/verify", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ accessToken }), redirect: "error", cache: "no-store", signal,
+  });
+  if (!response.ok) throw new Error();
+  const { sessionToken } = await response.json();
+  if (typeof sessionToken !== "string" || !sessionToken) throw new Error();
+  return sessionToken;
+}
+
+async function registrationRequest(apiOrigin: string, path: "/status" | "/complete", sessionToken: string,
+  signal?: AbortSignal, accessToken?: string): Promise<RegistrationState> {
+  const response = await fetch(apiOrigin + registrationEndpoint + path, {
+    method: "POST", headers: { Authorization: "Bearer " + sessionToken, "Content-Type": "application/json" },
+    body: accessToken ? JSON.stringify({ accessToken }) : undefined,
+    redirect: "error", cache: "no-store", signal,
+  });
+  const state: unknown = (await response.json().catch(() => null))?.state;
+  if (state === "wallet_required" || state === "registered" || state === "consent_missing" ||
+      state === "identity_mismatch" || state === "wallet_unverified" || state === "wallet_not_on_testnet" ||
+      state === "wallet_in_use") return state;
+  return "unavailable";
+}
+
+function A2uRegistration({ apiOrigin, language }: { apiOrigin: string; language: LangId }) {
+  const labels = registrationCopy[language === "ar" ? "ar" : "en"];
+  const [state, setState] = useState<RegistrationState>("checking");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    void (async () => {
+      try {
+        const session = await registrationSession(apiOrigin, signal);
+        const result = await registrationRequest(apiOrigin, "/status", session, signal);
+        if (!signal.aborted) setState(result);
+      } catch {
+        if (!signal.aborted) setState("unavailable");
+      }
+    })();
+    return () => controller.abort();
+  }, [apiOrigin]);
+
+  async function complete() {
+    setBusy(true);
+    try {
+      const state = await registrationRequest(apiOrigin, "/status", await registrationSession(apiOrigin));
+      if (state !== "wallet_required") return setState(state);
+      const { accessToken } = await Pi.authenticate(["wallet_address"], () => {});
+      if (!accessToken) return setState("wallet_unverified");
+      const session = await registrationSession(apiOrigin);
+      setState(await registrationRequest(apiOrigin, "/complete", session, undefined, accessToken));
+    } catch {
+      setState("unavailable");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="mt-4 px-4" aria-label={labels.action}>
+      {state !== "wallet_required" && <p role="status">{labels[state]}</p>}
+      {state !== "checking" && state !== "registered" && state !== "consent_missing" && (
+        <Button type="button" variant="outline" disabled={busy} onClick={() => void complete()}>
+          {labels.action}
+        </Button>
+      )}
+    </section>
+  );
+}
 
 export function A2uTestnetConsent({ language }: { language: LangId }) {
   const [apiOrigin, setApiOrigin] = useState<string>();
@@ -35,6 +133,9 @@ export function A2uTestnetConsent({ language }: { language: LangId }) {
   }, []);
 
   if (!apiOrigin) return null;
+  if (process.env.NEXT_PUBLIC_ONECONNECT_A2U_REGISTRATION_COMPLETION === "1") {
+    return <A2uRegistration apiOrigin={apiOrigin} language={language} />;
+  }
   const [title, description, accept, accepted, error] = copy[language === "ar" || language === "fr" ? language : "en"];
 
   async function submit() {

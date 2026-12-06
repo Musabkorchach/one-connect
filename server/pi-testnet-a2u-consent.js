@@ -1,4 +1,4 @@
-import { consentAppId, consentEndpoint, consentTestnetOrigin } from "../lib/pi-testnet-a2u-consent.mjs";
+import { consentAppId, consentEndpoint, consentTestnetOrigin, registrationCampaign } from "../lib/pi-testnet-a2u-consent.mjs";
 
 export const consentDatabase = "oneconnect_a2u_consent_testnet";
 
@@ -6,13 +6,15 @@ export function a2uConsentSettings(env) {
   if (env.ONECONNECT_DEPLOYMENT !== "a2u-consent-testnet") return null;
   const uri = env.ONECONNECT_A2U_CONSENT_MONGODB_URI;
   const campaign = env.ONECONNECT_A2U_CONSENT_CAMPAIGN;
+  const registrationEnabled = env.ONECONNECT_A2U_REGISTRATION_COMPLETION === "1";
   if (env.ONECONNECT_A2U_CONSENT_APP_ID !== consentAppId ||
       !uri || env.MONGODB_URI || env.ONECONNECT_PRODUCTION_MONGODB_URI ||
       env.ONECONNECT_A2U_MONGODB_URI || env.ONECONNECT_A2U_ALLOW_CREATE ||
-      typeof campaign !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(campaign)) {
+      typeof campaign !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(campaign) ||
+      (registrationEnabled && campaign !== registrationCampaign)) {
     throw new Error("A2U consent requires a dedicated Testnet campaign and database.");
   }
-  return { uri, campaign, database: consentDatabase, origin: consentTestnetOrigin };
+  return { uri, campaign, database: consentDatabase, origin: consentTestnetOrigin, registrationEnabled };
 }
 
 export function registerA2uConsent({ app, settings, db, authenticateSession, parseBody }) {

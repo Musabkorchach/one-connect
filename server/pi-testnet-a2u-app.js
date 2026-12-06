@@ -2,8 +2,9 @@ import { randomBytes } from "node:crypto";
 import express from "express";
 import cors from "cors";
 import { registerA2uConsent } from "./pi-testnet-a2u-consent.js";
+import { registerA2uRegistration } from "./pi-testnet-a2u-registration.js";
 
-export function createA2uConsentApp({ settings, db, verifyFetch = fetch }) {
+export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizonFetch = fetch }) {
   const app = express();
   const sessions = new Map();
   const parseJson = express.json({ limit: "4kb" });
@@ -51,18 +52,22 @@ export function createA2uConsentApp({ settings, db, verifyFetch = fetch }) {
     }
   });
 
-  registerA2uConsent({
-    app, settings, db, parseBody,
-    authenticateSession(req, res, next) {
-      const authorization = req.get("Authorization");
-      if (!authorization?.startsWith("Bearer ")) return res.sendStatus(401);
-      const token = authorization.slice(7);
-      const verifiedPiUid = sessions.get(token);
-      if (!verifiedPiUid) return res.sendStatus(401);
-      sessions.delete(token);
-      req.user = { verifiedPiUid };
-      next();
-    },
-  });
+  function authenticateSession(req, res, next) {
+    const authorization = req.get("Authorization");
+    if (!authorization?.startsWith("Bearer ")) return res.sendStatus(401);
+    const token = authorization.slice(7);
+    const verifiedPiUid = sessions.get(token);
+    if (!verifiedPiUid) return res.sendStatus(401);
+    sessions.delete(token);
+    req.user = { verifiedPiUid };
+    next();
+  }
+
+  const routes = { app, settings, db, parseBody, authenticateSession };
+  if (settings.registrationEnabled) {
+    registerA2uRegistration({ ...routes, verifyFetch, horizonFetch });
+  } else {
+    registerA2uConsent(routes);
+  }
   return app;
 }
