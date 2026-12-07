@@ -1610,7 +1610,10 @@ return "added";
 
     const target = recipient.trim().toLowerCase();
     const emailType = validateEmailRecipient(target);
-    if (production && emailType !== "internal") return false;
+    if (emailType === "external" && !PI_NETWORK_CONFIG.EXTERNAL_EMAIL_ENABLED) {
+      pushToast("External email is unavailable.", "error");
+      return false;
+    }
 
     if (!emailType) {
       pushToast("Invalid email recipient.", "error");

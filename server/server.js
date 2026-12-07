@@ -1575,7 +1575,10 @@ function emailForUser(record, username, accountId) {
   };
 }
 
-if (!production && !isolatedCalls) await registerMailgunInboundRoutes({
+const externalEmailEnabled = !isolatedCalls &&
+  (!production || process.env.ONECONNECT_PRODUCTION_EXTERNAL_EMAIL === "1");
+
+if (externalEmailEnabled) await registerMailgunInboundRoutes({
   app,
   db,
   writeAccount,
@@ -1601,7 +1604,7 @@ if (!production && !isolatedCalls) registerPstnVoiceWebhook({
   bindAccounts,
 });
 
-if (!production && !isolatedCalls) registerExternalEmailRoutes({
+if (externalEmailEnabled) registerExternalEmailRoutes({
   app,
   db,
   writeAccount,
