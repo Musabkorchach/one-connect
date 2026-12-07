@@ -82,7 +82,7 @@ export async function sendMailgunEmail({
 
   form.set(
     "from",
-    `One Connect @${senderUsername} <postmaster@${domain}>`,
+    `"@${senderUsername}" <postmaster@${domain}>`,
   );
   form.set("to", recipient);
   form.set("subject", subject);
