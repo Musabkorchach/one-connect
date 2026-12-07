@@ -14,7 +14,7 @@ import { ContactsView } from "./contacts-view";
 import { CallsView } from "./calls-view";
 import { EmailsView } from "./emails-view";
 import { InvoicesView } from "./invoices-view";
-import { ProfileView } from "./profile-view";
+import { CallSecurityView, ProfileView } from "./profile-view";
 import type { TabId } from "@/lib/connect/data";
 import { GroupProvider } from "@/contexts/group-context";
 import { useGroupCallController } from "@/lib/connect/use-group-call-controller";
@@ -22,6 +22,9 @@ import { GroupCallScreen } from "./group-call-screen";
 import { GroupCallActionsProvider } from "@/contexts/group-call-actions-context";
 import { usePstnCallController } from "@/lib/connect/use-pstn-call-controller";
 import { PstnCallScreen } from "./pstn-call-screen";
+import { usePiAuth } from "@/contexts/pi-auth-context";
+import { disconnectedAccountTransport, useAccountCallTransport } from "./account-peer-calls";
+import { PI_NETWORK_CONFIG } from "@/lib/system-config";
 
 
 const CALL_CONFIGURATION: RTCConfiguration = {
@@ -32,7 +35,12 @@ const CALL_CONFIGURATION: RTCConfiguration = {
 
 function AppInner() {
   const { ready, profile, ensureChat, contacts, t } = useConnect();
+  const { sessionToken } = usePiAuth();
+  const production = PI_NETWORK_CONFIG.PRODUCTION_REVIEW;
+  const accountTransport = useAccountCallTransport(production ? sessionToken : null);
   const [tab, setTab] = useState<TabId>("chats");
+  const [callSecurity, setCallSecurity] = useState<{ owner: string }>();
+  const currentCallSecurity = callSecurity?.owner === profile.username ? callSecurity : undefined;
   const [openChat, setOpenChat] = useState<string | null>(null);
   const groupCallBusyRef = useRef(false);
   const pstnBusyRef = useRef<() => boolean>(() => false);
@@ -48,6 +56,7 @@ function AppInner() {
     } = useCallController(
     CALL_CONFIGURATION,
     () => groupCallBusyRef.current || pstnBusyRef.current(),
+    production ? accountTransport ?? disconnectedAccountTransport : undefined,
   );
 
   const {
@@ -100,7 +109,7 @@ pstnBusyRef.current = isPstnBusy;
   };
 
     return (
-    <GroupCallActionsProvider value={startGroupCall}>
+    <GroupCallActionsProvider value={production ? null : startGroupCall}>
       <div className="relative mx-auto min-h-[100dvh] max-w-md bg-background">
       {tab === "chats" && <ChatsView onOpen={(u) => setOpenChat(u)} />}
       {tab === "contacts" && (
@@ -109,7 +118,7 @@ pstnBusyRef.current = isPstnBusy;
       {tab === "calls" && (
         <CallsView
           onCall={startCall}
-          onPhoneCall={(phone) => void startPstnCall(phone)}
+          onPhoneCall={production || process.env.NEXT_PUBLIC_CALL_INTEGRATION_MODE === "1" ? undefined : (phone) => void startPstnCall(phone)}
           phoneCallDisabled={
             Boolean(callState) ||
             Boolean(groupCallState) ||
@@ -119,9 +128,15 @@ pstnBusyRef.current = isPstnBusy;
       )}
       {tab === "emails" && <EmailsView />}
       {tab === "invoices" && <InvoicesView />}
-      {tab === "profile" && <ProfileView />}
+      {tab === "profile" && (currentCallSecurity ? (
+        <CallSecurityView
+          onBack={() => setCallSecurity(undefined)}
+        />
+      ) : (
+        <ProfileView onOpenCallSecurity={() => setCallSecurity({ owner: profile.username })} />
+      ))}
 
-      <BottomNav tab={tab} onChange={setTab} />
+      <BottomNav tab={tab} onChange={(next) => { setCallSecurity(undefined); setTab(next); }} />
 
       {openChat && (
         <ConversationView
