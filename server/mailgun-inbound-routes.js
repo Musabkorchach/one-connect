@@ -4,6 +4,8 @@ import crypto from "node:crypto";
 import multer from "multer";
 import { ObjectId } from "mongodb";
 import { verifyMailgunSignature } from "./mailgun-webhook-signature.js";
+import { getMailgunReplySettings } from "./mailgun-email.js";
+import { mailgunInboundPath } from "./production-context.js";
 
 const ADDRESS_PATTERN =
   /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
@@ -48,6 +50,7 @@ function limitText(value, maximum) {
 export async function registerMailgunInboundRoutes({
   app,
   db,
+  mainnet,
   writeAccount,
   publishEmailEvent,
   bindAccounts,
@@ -105,9 +108,7 @@ export async function registerMailgunInboundRoutes({
         });
       }
 
-      const domain = (
-        process.env.MAILGUN_DOMAIN || ""
-      ).trim().toLowerCase();
+      const { domain, prefix } = getMailgunReplySettings(mainnet);
 
       const recipient = typeof data.recipient === "string"
         ? data.recipient.trim().toLowerCase()
@@ -116,13 +117,14 @@ export async function registerMailgunInboundRoutes({
       const separator = recipient.indexOf("@");
       const localPart = recipient.slice(0, separator);
       const recipientDomain = recipient.slice(separator + 1);
-      const match = /^reply-([a-f0-9]{48})$/.exec(localPart);
+      const replyToken = localPart.slice(prefix.length);
 
       if (
         separator < 0 ||
         !domain ||
         recipientDomain !== domain ||
-        !match
+        !localPart.startsWith(prefix) ||
+        !/^[a-f0-9]{48}$/.test(replyToken)
       ) {
         return res.status(406).json({
           error: "Unknown reply address",
@@ -158,7 +160,7 @@ export async function registerMailgunInboundRoutes({
       const original = await emails.findOne({
         type: "external",
         direction: "outgoing",
-        replyToken: match[1],
+        replyToken,
         ...(bindAccounts ? scopedEmail : legacyEmailScope),
       });
 
@@ -177,7 +179,7 @@ export async function registerMailgunInboundRoutes({
 
       const id = new ObjectId(
         hash(
-          `${accountId ?? username}\0${match[1]}\0${messageId}`,
+          `${accountId ?? username}\0${replyToken}\0${messageId}`,
         ).slice(0, 24),
       );
 
@@ -289,7 +291,7 @@ export async function registerMailgunInboundRoutes({
     }
   };
 
-  app.post("/api/emails/external/inbound", (req, res) => {
+  app.post(mailgunInboundPath, (req, res) => {
     upload(req, res, (error) => {
       if (error) {
         return res.status(406).json({

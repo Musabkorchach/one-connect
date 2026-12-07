@@ -26,7 +26,7 @@ import { registerMailgunInboundRoutes } from "./mailgun-inbound-routes.js";
 import { registerPstnRoutes } from "./pstn-routes.js";
 import { registerPstnVoiceWebhook } from "./pstn-voice-webhook.js";
 import { registerTokenMetadataRoutes } from "./token-metadata-routes.js";
-import { productionSettings, restrictProductionRoutes } from "./production-context.js";
+import { mailgunInboundPath, productionSettings, restrictProductionRoutes } from "./production-context.js";
 
 import { assertLocalAccountBindingDatabase, createVerifyPiLogin, isAccountBindingEnabled, migrationRequired } from "./pi-login.js";
 import {
@@ -233,8 +233,13 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
 // Middleware
+const externalEmailEnabled = !isolatedCalls &&
+  (!production || process.env.ONECONNECT_PRODUCTION_EXTERNAL_EMAIL === "1");
+
 if (production || callIntegration) app.use((req, res, next) => {
   if (req.method === "GET" && req.path === "/health") return next();
+  if (production && externalEmailEnabled && !req.headers.origin &&
+    req.method === "POST" && req.path === mailgunInboundPath) return next();
   if (!allowedOrigins.includes(req.headers.origin)) return res.sendStatus(403);
   next();
 });
@@ -242,7 +247,7 @@ app.use(cors({
   origin: allowedOrigins,
   credentials: true,
 }));
-if (production) app.use(restrictProductionRoutes);
+if (production) app.use((req, res, next) => restrictProductionRoutes(req, res, next, externalEmailEnabled));
 if (callTest) app.use((req, res, next) => {
   if (!allowsCallTestRoute(req.method, req.path)) return res.sendStatus(404);
   if (req.path !== "/health" && !callTest.acceptsOrigin(req.headers.origin)) return res.sendStatus(403);
@@ -1575,12 +1580,10 @@ function emailForUser(record, username, accountId) {
   };
 }
 
-const externalEmailEnabled = !isolatedCalls &&
-  (!production || process.env.ONECONNECT_PRODUCTION_EXTERNAL_EMAIL === "1");
-
 if (externalEmailEnabled) await registerMailgunInboundRoutes({
   app,
   db,
+  mainnet: Boolean(production),
   writeAccount,
   bindAccounts,
   publishEmailEvent,
@@ -1607,6 +1610,7 @@ if (!production && !isolatedCalls) registerPstnVoiceWebhook({
 if (externalEmailEnabled) registerExternalEmailRoutes({
   app,
   db,
+  mainnet: Boolean(production),
   writeAccount,
   publishEmailEvent,
   requireSession: requireEmailSession,

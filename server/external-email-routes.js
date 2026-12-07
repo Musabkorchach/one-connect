@@ -30,6 +30,7 @@ async function reserveDailyQuota(collection, key, limit) {
 export function registerExternalEmailRoutes({
   app,
   db,
+  mainnet,
   writeAccount,
   publishEmailEvent,
   requireSession,
@@ -90,7 +91,7 @@ export function registerExternalEmailRoutes({
     let record = null;
 
     try {
-      getMailgunConfig();
+      getMailgunConfig(mainnet);
 
       const existing = await emails.findOne(senderEmailKey(accountId, username, data.id));
 
@@ -262,6 +263,7 @@ export function registerExternalEmailRoutes({
       try {
         if (accountId && !await findActiveEmailAccount(db, accountId)) throw new AccountWriteRejected();
         confirmation = await sendMailgunEmail({
+          mainnet,
           messageId: record._id.toString(),
           senderUsername: username,
           recipient,
