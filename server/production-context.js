@@ -14,8 +14,7 @@ export function productionSettings(env) {
   return { mongoUri, origin, origins, database: "oneconnect_production" };
 }
 
-// The existing account-scoped handlers implement these features. Other legacy,
-// external-provider and payment routes are unavailable in the Production process.
+// Production exposes these account routes by default.
 const accountRoutes = [
   ["GET", /^\/health$/],
   ["POST", /^\/api\/auth\/(verify|logout)$/],
@@ -44,9 +43,13 @@ const accountRoutes = [
   ["DELETE", /^\/api\/emails\/[^/]+$/],
 ];
 
-export function restrictProductionRoutes(req, res, next) {
+export const mailgunInboundPath = "/api/emails/external/inbound";
+
+export function restrictProductionRoutes(req, res, next, externalEmailEnabled = false) {
   const method = req.method === "HEAD" ? "GET" : req.method;
-  if (accountRoutes.some(([methods, route]) => methods.split(",").includes(method) && route.test(req.path))) {
+  const externalEmailRoute = externalEmailEnabled && method === "POST" &&
+    (req.path === "/api/emails/external" || req.path === mailgunInboundPath);
+  if (externalEmailRoute || accountRoutes.some(([methods, route]) => methods.split(",").includes(method) && route.test(req.path))) {
     next();
   } else {
     res.sendStatus(404);

@@ -27,7 +27,7 @@ type MailboxViewProps = Pick<ReturnType<typeof useConnect>,
 
 export function EmailsView() {
   const mailbox = useConnect();
-  return <MailboxView mailbox={{ ...mailbox, internalOnly: PI_NETWORK_CONFIG.PRODUCTION_REVIEW }} />;
+  return <MailboxView mailbox={{ ...mailbox, internalOnly: !PI_NETWORK_CONFIG.EXTERNAL_EMAIL_ENABLED }} />;
 }
 
 export function MailboxView({ mailbox }: { mailbox: MailboxViewProps }) {

@@ -8,9 +8,18 @@ export class MailgunSendError extends Error {
   }
 }
 
-export function getMailgunConfig() {
+export function getMailgunReplySettings(mainnet) {
+  return {
+    domain: mainnet
+      ? "mg.oneconnectmail.app"
+      : (process.env.MAILGUN_DOMAIN || "").trim().toLowerCase(),
+    prefix: mainnet ? "reply-mainnet-" : "reply-",
+  };
+}
+
+export function getMailgunConfig(mainnet) {
   const apiKey = (process.env.MAILGUN_API_KEY || "").trim();
-  const domain = (process.env.MAILGUN_DOMAIN || "").trim().toLowerCase();
+  const { domain, prefix } = getMailgunReplySettings(mainnet);
   const apiBaseUrl = (
     process.env.MAILGUN_API_BASE_URL || "https://api.mailgun.net"
   ).trim().replace(/\/+$/, "");
@@ -30,7 +39,7 @@ export function getMailgunConfig() {
     );
   }
 
-  return { apiKey, domain, apiBaseUrl };
+  return { apiKey, domain, prefix, apiBaseUrl };
 }
 
 export async function sendMailgunEmail({
@@ -41,8 +50,9 @@ export async function sendMailgunEmail({
   body,
   replyToken,
   attachment,
+  mainnet,
 }) {
-  const { apiKey, domain, apiBaseUrl } = getMailgunConfig();
+  const { apiKey, domain, prefix, apiBaseUrl } = getMailgunConfig(mainnet);
 
   if (
     typeof messageId !== "string" ||
@@ -77,7 +87,7 @@ export async function sendMailgunEmail({
   form.set("to", recipient);
   form.set("subject", subject);
   form.set("text", body);
-  form.set("h:Reply-To", `reply-${replyToken}@${domain}`);
+  form.set("h:Reply-To", `${prefix}${replyToken}@${domain}`);
   form.set("v:oneconnect_id", messageId);
   form.set("o:tracking", "no");
 

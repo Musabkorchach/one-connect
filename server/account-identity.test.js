@@ -346,7 +346,7 @@ test("disabled login preserves the username session and registration without req
   ]);
 });
 
-const emailTestDomain = "mail.fixture.test";
+const emailTestDomain = "mg.oneconnectmail.app";
 const emailTestSigningKey = "local-signing-key";
 
 async function startEmailTestServer(t, bindAccounts, fixtureEnv = {}) {
@@ -482,7 +482,11 @@ async function startEmailTestServer(t, bindAccounts, fixtureEnv = {}) {
         return username ? Response.json({ uid: token + "-uid", username }) : new Response(null, { status: 401 });
       }
       if (url === "https://api.mailgun.net/v3/${emailTestDomain}/messages") {
-        if (!options.body.get("h:Reply-To")?.endsWith("@${emailTestDomain}")) throw new Error("Missing reply address");
+        const prefix = process.env.ONECONNECT_DEPLOYMENT === "production" ? "reply-mainnet-" : "reply-";
+        const address = options.body.get("h:Reply-To");
+        if (!new RegExp("^" + prefix + "[a-f0-9]{48}@mg[.]oneconnectmail[.]app$").test(address)) {
+          throw new Error("Invalid reply address: " + address);
+        }
         if (options.body.get("subject") === "hold-deletion-mail") await pause("mailgun-deletion");
         return Response.json({ id: "<mock-delivery@fixture.test>" });
       }
@@ -558,20 +562,76 @@ async function startEmailTestServer(t, bindAccounts, fixtureEnv = {}) {
     body.set("file", new Blob(["fixture attachment"]), "fixture.txt");
     return request("/api/emails/attachments", { token, method: "POST", body });
   };
-  function webhook(replyToken, label, withAttachment = false) {
+  function webhook(replyToken, label, withAttachment = false, {
+    mainnet = fixtureEnv.ONECONNECT_DEPLOYMENT === "production",
+    validSignature = true,
+  } = {}) {
     const timestamp = String(Math.floor(Date.now() / 1000));
     const token = randomBytes(25).toString("hex");
     const signature = createHmac("sha256", emailTestSigningKey).update(timestamp + token).digest("hex");
     const body = new FormData();
     for (const [key, value] of Object.entries({
-      timestamp, token, signature, recipient: `reply-${replyToken}@${emailTestDomain}`,
+      timestamp, token, signature: validSignature ? signature : "0".repeat(64),
+      recipient: `${mainnet ? "reply-mainnet-" : "reply-"}${replyToken}@${emailTestDomain}`,
       sender: "outside@fixture.test", "Message-Id": `<${label}@fixture.test>`, "body-plain": label,
     })) body.set(key, value);
     if (withAttachment) body.set("attachment-1", new Blob(["inbound attachment"]), "reply.txt");
-    return request("/api/emails/external/inbound", { method: "POST", body });
+    return request("/api/emails/external/inbound", { method: "POST", body, origin: null });
   }
   return { request, login, upload, webhook, child, origin: `http://127.0.0.1:${port}` };
 }
+
+test("Mailgun reply addresses isolate Mainnet and Testnet and deliver signed replies to the owner", async (t) => {
+  const localMongo = client.options.hosts[0].toString();
+  const testnet = await startEmailTestServer(t, true);
+  const mainnet = await startEmailTestServer(t, false, {
+    NODE_ENV: "production",
+    ONECONNECT_DEPLOYMENT: "production",
+    ONECONNECT_PRODUCTION_ORIGIN: productionHostingOrigin,
+    ONECONNECT_PRODUCTION_MONGODB_URI: `mongodb://${localMongo}/oneconnect_production?directConnection=true`,
+    ONECONNECT_PRODUCTION_EXTERNAL_EMAIL: "1",
+  });
+
+  for (const [server, otherServer, isMainnet, dbName] of [
+    [mainnet, testnet, true, "oneconnect_production"],
+    [testnet, mainnet, false, "oneconnect"],
+  ]) {
+    const owner = await server.login("demo-reviewer");
+    const peer = await server.login("demo-peer");
+    assert.equal(owner.status, 200);
+    assert.equal(peer.status, 200);
+    const token = owner.body.sessionToken;
+    const label = isMainnet ? "mainnet-mailgun" : "testnet-mailgun";
+    const sent = await server.request("/api/emails/external", {
+      method: "POST", token,
+      body: { id: label + "-outbound", recipient: "outside@fixture.test", subject: label, body: "Original message" },
+    });
+    assert.equal(sent.status, 201, JSON.stringify(sent.body));
+    const emails = client.db(dbName).collection("emails");
+    const originalId = new ObjectId(sent.body.email.id);
+    t.after(() => emails.deleteMany({
+      $or: [{ _id: originalId }, { providerMessageId: `<${label}@fixture.test>` }],
+    }));
+    const original = await emails.findOne({ _id: originalId });
+    assert.ok(original?.replyToken);
+
+    for (const result of [
+      await server.webhook(original.replyToken, label, false, { mainnet: !isMainnet }),
+      await otherServer.webhook(original.replyToken, label, false, { mainnet: isMainnet }),
+    ]) {
+      assert.deepEqual(result, { status: 406, body: { error: "Unknown reply address" } });
+    }
+    assert.deepEqual(await server.webhook(original.replyToken, label, false, { validSignature: false }), {
+      status: 406, body: { error: "Invalid Mailgun signature" },
+    });
+    const inbox = (sessionToken) => server.request("/api/emails", { token: sessionToken });
+    const hasReply = ({ body }) => body.emails.some((email) => email.body === label);
+    assert.equal(hasReply(await inbox(token)), false);
+    assert.equal((await server.webhook(original.replyToken, label)).status, 200);
+    assert.equal(hasReply(await inbox(token)), true);
+    assert.equal(hasReply(await inbox(peer.body.sessionToken)), false);
+  }
+});
 
 test("Production runs existing account routes with separate data and sessions", async (t) => {
   const localMongo = client.options.hosts[0].toString();
