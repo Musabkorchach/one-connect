@@ -24,7 +24,6 @@ import { usePstnCallController } from "@/lib/connect/use-pstn-call-controller";
 import { PstnCallScreen } from "./pstn-call-screen";
 import { usePiAuth } from "@/contexts/pi-auth-context";
 import { disconnectedAccountTransport, useAccountCallTransport } from "./account-peer-calls";
-import type { ChangedCallKey } from "@/lib/connect/call-identity";
 import { PI_NETWORK_CONFIG } from "@/lib/system-config";
 
 
@@ -40,7 +39,7 @@ function AppInner() {
   const production = PI_NETWORK_CONFIG.PRODUCTION_REVIEW;
   const accountTransport = useAccountCallTransport(production ? sessionToken : null);
   const [tab, setTab] = useState<TabId>("chats");
-  const [callSecurity, setCallSecurity] = useState<{ owner: string; peer?: string; change?: ChangedCallKey }>();
+  const [callSecurity, setCallSecurity] = useState<{ owner: string }>();
   const currentCallSecurity = callSecurity?.owner === profile.username ? callSecurity : undefined;
   const [openChat, setOpenChat] = useState<string | null>(null);
   const groupCallBusyRef = useRef(false);
@@ -58,11 +57,6 @@ function AppInner() {
     CALL_CONFIGURATION,
     () => groupCallBusyRef.current || pstnBusyRef.current(),
     production ? accountTransport ?? disconnectedAccountTransport : undefined,
-    (peer, change) => {
-      setCallSecurity({ owner: profile.username, peer, change });
-      setOpenChat(null);
-      setTab("profile");
-    },
   );
 
   const {
@@ -136,8 +130,6 @@ pstnBusyRef.current = isPstnBusy;
       {tab === "invoices" && <InvoicesView />}
       {tab === "profile" && (currentCallSecurity ? (
         <CallSecurityView
-          peer={currentCallSecurity.peer}
-          changedKey={currentCallSecurity.change}
           onBack={() => setCallSecurity(undefined)}
         />
       ) : (

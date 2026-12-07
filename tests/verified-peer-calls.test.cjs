@@ -334,15 +334,23 @@ test("an account-linked outgoing session connects with no manual trust and remem
   fixture.session.end();
 });
 
-test("a changed account-linked device is blocked before media and the saved key is preserved", async () => {
-  const fixture = await callFixture({ linked: true, previousKey: "a".repeat(64) });
-  await fixture.session.start();
-  fixture.emit("call:initiated", { protocol: 2, parties: { caller: "alice", recipient: "bob" } });
-  fixture.emit("call:accepted", { challenge: binding.challenge, publicKey: await identity.rawCallKey(fixture.bob) });
-  await waitFor(() => fixture.state().ended === "call-peer-key-mismatch");
-  assert.equal(fixture.state().captures, 0);
-  assert.equal(fixture.state().remembered, undefined);
-});
+for (const savedKey of ["previousKey", "manualKey"]) {
+  test(`a changed account-linked device connects without replacing ${savedKey}`, async () => {
+    const fixture = await callFixture({ linked: true, [savedKey]: "a".repeat(64) });
+    await fixture.session.start();
+    fixture.emit("call:initiated", { protocol: 2, parties: { caller: "alice", recipient: "bob" } });
+    fixture.emit("call:accepted", { challenge: binding.challenge, publicKey: await identity.rawCallKey(fixture.bob) });
+    await waitFor(() => fixture.sent.some(({ name }) => name === "call:offer"));
+    fixture.emit("call:answered", { answer: await identity.signCallDescription(fixture.bob, binding, "answer", sdp) });
+    await waitFor(() => fixture.state().remoteDescriptions === 1);
+    fixture.connect();
+    await waitFor(() => fixture.sent.some(({ name }) => name === "call:connected"));
+    fixture.emit("call:connected");
+    assert.equal(fixture.state().trust, "account-linked");
+    assert.equal(fixture.state().remembered, undefined);
+    fixture.session.end();
+  });
+}
 
 test("account-linked trust remembers the first proven key and requires confirmation before replacement", () => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");

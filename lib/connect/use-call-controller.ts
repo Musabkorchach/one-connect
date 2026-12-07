@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { CallSession, type PeerCallTransport } from "@/lib/connect/call-session";
-import { normalizeCallName, validCallParties, type ChangedCallKey } from "@/lib/connect/call-identity";
+import { normalizeCallName, validCallParties } from "@/lib/connect/call-identity";
 import { useConnect } from "@/contexts/connect-context";
 import { getSocket, getCallConfiguration, onCallEvent, sendCallEvent, VERIFIED_CALL_PROTOCOL } from "@/lib/api-client";
 
@@ -34,9 +34,8 @@ export function useCallController(
   configuration: RTCConfiguration,
   isOtherCallActive: () => boolean = () => false,
   transport = legacyTransport,
-  onTrustSetup?: (peer: string, change?: ChangedCallKey) => void,
 ) {
-  return usePeerCallController({ ...useConnect(), onTrustSetup }, configuration, transport, isOtherCallActive);
+  return usePeerCallController(useConnect(), configuration, transport, isOtherCallActive);
 }
 
 const legacyTransport: PeerCallTransport = {
@@ -46,7 +45,6 @@ const legacyTransport: PeerCallTransport = {
 };
 
 type CallContext = Pick<ReturnType<typeof useConnect>, "ready" | "pushToast" | "logCall"> & {
-  onTrustSetup?: (peer: string, change?: ChangedCallKey) => void;
   profile: Pick<ReturnType<typeof useConnect>["profile"], "username" | "setupDone">;
   contacts: Pick<ReturnType<typeof useConnect>["contacts"][number], "username" | "name" | "color">[];
 };
@@ -115,7 +113,7 @@ export function usePeerCallController(
           connectedAt: current.connectedAt,
         });
       },
-      onEnd: (reason, change) => {
+      onEnd: (reason) => {
         const current = sessionRef.current;
         if (current?.details.callId !== details.callId) return;
 
@@ -138,7 +136,7 @@ export function usePeerCallController(
           "connection-failed": "Unable to connect the call.",
           "verification-failed": "The call ended during verification.",
           "call-peer-untrusted": `No safety code is saved for @${details.username} in this browser. Open Call safety codes in your profile to verify their device.`,
-          "call-peer-key-mismatch": `The device for @${details.username} has changed. This call was blocked. Review the new device in Call safety codes before calling again.`,
+          "call-peer-key-mismatch": `The call proof did not match the expected device key. The call was blocked.`,
           "call-device-registration-failed": "Unable to link the call key to your Pi session. Reconnect and try again.",
           "call-signature-invalid": "The call proof is invalid. The call was blocked.",
           "call-identity-mismatch": "The signed-in Pi accounts do not match the call participants. The call was blocked.",
@@ -150,9 +148,6 @@ export function usePeerCallController(
           "media-error": "Unable to access the microphone or camera. Check permissions.",
         };
 
-        if (["call-peer-untrusted", "call-peer-key-mismatch", "call-device-missing"].includes(reason)) {
-          connectRef.current.onTrustSetup?.(details.username, change);
-        }
         const message = messages[reason];
 
         if (message) {

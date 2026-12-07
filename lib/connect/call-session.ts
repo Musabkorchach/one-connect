@@ -25,7 +25,6 @@ import {
   verifyCallInvite,
   signCallFields,
   type CallInvite,
-  type ChangedCallKey,
   type CallBinding,
   type SignedCallDescription,
 } from "./call-identity";
@@ -55,7 +54,7 @@ export interface CallSessionOptions {
   onConnecting: () => void;
   onRinging: () => void;
   onConnected: (trust: "manual" | "account-linked") => void;
-  onEnd: (reason: string, change?: ChangedCallKey) => void;
+  onEnd: (reason: string) => void;
 }
 
 export class CallSession {
@@ -71,7 +70,6 @@ export class CallSession {
   private challenge = "";
   private device: CryptoKeyPair | null = null;
   private pin: string | null = null;
-  private changedKey?: ChangedCallKey;
   private expectedKey: string | null = null;
   private trust: "manual" | "account-linked" = "manual";
   private descriptionReceived = false;
@@ -214,7 +212,7 @@ export class CallSession {
   private async prepareOutgoing() {
     const configuration = await this.transport.configuration();
     if (this.ended) return;
-    if (this.expectedKey) this.checkPeerTrust(await registeredKeyCode(this.expectedKey));
+    if (this.expectedKey) this.useAccountLinkedKey(await registeredKeyCode(this.expectedKey));
     if (this.ended) return;
     await this.prepare(this.withRelayPolicy(configuration));
     if (!this.ended) await this.sendOffer();
@@ -240,15 +238,9 @@ export class CallSession {
     };
   }
 
-  private checkPeerTrust(code: string) {
+  private useAccountLinkedKey(code: string) {
     const { ownUsername, username } = this.options;
     const manual = getCallPin(ownUsername, username);
-    const previous = getLinkedCallPin(ownUsername, username);
-    const trusted = manual ?? previous;
-    if (trusted && trusted !== code) {
-      this.changedKey = { previous: trusted, code };
-      throw new CallKeyError("call-peer-key-mismatch");
-    }
     this.pin = code;
     this.trust = manual === code ? "manual" : "account-linked";
   }
@@ -343,8 +335,10 @@ export class CallSession {
 
   private async publishMedia() {
     if (this.expectedKey && this.pin) {
-      this.checkPeerTrust(this.pin);
-      rememberLinkedCallPin(this.options.ownUsername, this.options.username, this.pin);
+      const { ownUsername, username } = this.options;
+      this.useAccountLinkedKey(this.pin);
+      const saved = getCallPin(ownUsername, username) ?? getLinkedCallPin(ownUsername, username);
+      if (!saved || saved === this.pin) rememberLinkedCallPin(ownUsername, username, this.pin);
     } else if (getCallPin(this.options.ownUsername, this.options.username) !== this.pin) {
       throw new CallKeyError("call-peer-key-mismatch");
     }
@@ -369,7 +363,7 @@ export class CallSession {
         const invite = this.options.invite;
         if (!invite) throw new CallKeyError("call-signature-invalid");
         const code = await verifyCallInvite(invite, [this.options.callId, username, ownUsername, this.options.kind]);
-        this.checkPeerTrust(code);
+        this.useAccountLinkedKey(code);
         this.expectedKey = invite.publicKey;
       } else if (!register) {
         this.pin = getCallPin(ownUsername, username);
@@ -610,6 +604,6 @@ export class CallSession {
       this.transport.send("call:end", { callId: this.options.callId });
     }
 
-    this.options.onEnd(reason, this.changedKey);
+    this.options.onEnd(reason);
   }
 }
