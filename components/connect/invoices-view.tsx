@@ -58,6 +58,8 @@ export function InvoicesPanel({ language, t = getDict(language) }: { language: L
           <InvoiceDraftEditor
             key={`${activeEditor.draftId}:${activeEditor.snapshot.revision}`}
             draft={editingDraft}
+            language={language}
+            t={t}
             saving={saving}
             blocked={!canCreate}
             saveError={createError}

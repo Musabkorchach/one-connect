@@ -1,10 +1,11 @@
 "use client";
 
 import { useId } from "react";
-import { useConnect } from "@/contexts/connect-context";
+import type { getDict } from "@/lib/connect/i18n";
 import type { InvoicePartyForm } from "@/lib/connect/invoicing/draft-party";
 
 interface InvoicePartyFieldsProps {
+  t: ReturnType<typeof getDict>;
   title: string;
   value: InvoicePartyForm;
   onChange: (value: InvoicePartyForm) => void;
@@ -13,13 +14,13 @@ interface InvoicePartyFieldsProps {
 }
 
 export function InvoicePartyFields({
+  t,
   title,
   value,
   onChange,
   disabled,
   showIssuerCapacity = false,
 }: InvoicePartyFieldsProps) {
-  const { t } = useConnect();
   const prefix = useId();
 
   const controlClass =

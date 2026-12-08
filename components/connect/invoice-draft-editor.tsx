@@ -1,19 +1,25 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { useConnect } from "@/contexts/connect-context";
+import type { LangId } from "@/lib/connect/data";
+import type { getDict } from "@/lib/connect/i18n";
+import { InvoiceDraftLines, invoiceLineCopy } from "./invoice-draft-lines";
+import { draftLineFromForm, draftLineToForm } from "@/lib/connect/invoicing/draft-lines";
 import { InvoicePartyFields } from "./invoice-party-fields";
 import {
   invoicePartyToForm,
   invoicePartyFromForm,
 } from "@/lib/connect/invoicing/draft-party";
 import type {
+  InvoiceAsset,
   InvoiceContent,
   InvoiceDraft,
 } from "@/lib/connect/invoicing/types";
 
 interface InvoiceDraftEditorProps {
   draft: InvoiceDraft;
+  language: LangId;
+  t: ReturnType<typeof getDict>;
   saving: boolean;
   blocked: boolean;
   saveError: "conflict" | "save" | null;
@@ -24,6 +30,8 @@ interface InvoiceDraftEditorProps {
 
 export function InvoiceDraftEditor({
   draft,
+  language,
+  t,
   saving,
   blocked,
   saveError,
@@ -31,7 +39,13 @@ export function InvoiceDraftEditor({
   onBack,
   onReload,
 }: InvoiceDraftEditorProps) {
-  const { t, profile } = useConnect();
+  const existingLines = draft.content.lines ?? [];
+  const asset: InvoiceAsset = draft.content.asset ?? existingLines[0]?.unitPrice.asset ??
+    { kind: "fiat", code: "EUR", decimals: 2 };
+  const initialLines = existingLines.map(draftLineToForm);
+  const [lines, setLines] = useState(initialLines);
+  const [invalidLines, setInvalidLines] = useState(false);
+  const linesDirty = JSON.stringify(lines) !== JSON.stringify(initialLines);
   const notesId = useId();
   const initialNotes = draft.content.notes ?? "";
   const [notes, setNotes] = useState(initialNotes);
@@ -55,7 +69,7 @@ export function InvoiceDraftEditor({
     JSON.stringify(invoicePartyToForm(draft.content.buyer));
 
   const notesDirty = notes !== initialNotes;
-  const dirty = notesDirty || sellerDirty || buyerDirty;
+  const dirty = notesDirty || sellerDirty || buyerDirty || linesDirty;
 
   useEffect(() => {
     if (!dirty) return;
@@ -82,7 +96,17 @@ export function InvoiceDraftEditor({
       return;
     }
 
-   const patch: Partial<InvoiceContent> = {};
+    const patch: Partial<InvoiceContent> = {};
+    if (linesDirty) {
+      try {
+        patch.lines = lines.map((line) =>
+          draftLineFromForm(line, asset, existingLines.find((item) => item.id === line.id)));
+        if (!draft.content.asset && lines.length) patch.asset = asset;
+      } catch {
+        setInvalidLines(true);
+        return;
+      }
+    }
 
     try {
       if (notesDirty) {
@@ -122,7 +146,7 @@ export function InvoiceDraftEditor({
 
   return (
     <section
-      dir={profile.language === "ar" ? "rtl" : "ltr"}
+      dir={language === "ar" ? "rtl" : "ltr"}
       aria-labelledby="draft-editor-title"
       className="min-h-[100dvh] px-4 pb-28 pt-6"
     >
@@ -157,6 +181,7 @@ export function InvoiceDraftEditor({
         className="space-y-5"
       >
         <InvoicePartyFields
+          t={t}
           title={t.invoiceSeller}
           value={seller}
           disabled={saving}
@@ -168,6 +193,7 @@ export function InvoiceDraftEditor({
         />
 
         <InvoicePartyFields
+          t={t}
           title={t.invoiceBuyer}
           value={buyer}
           disabled={saving}
@@ -176,6 +202,14 @@ export function InvoiceDraftEditor({
             setInvalid(false);
           }}
         />
+        <InvoiceDraftLines language={language} asset={asset} previousLines={existingLines}
+          lines={lines} disabled={saving} onChange={(value) => {
+            setLines(value);
+            setInvalidLines(false);
+          }} />
+        {invalidLines && (
+          <p role="alert" className="text-sm text-destructive">{invoiceLineCopy(language).invalid}</p>
+        )}
         <div>
           <label
             htmlFor={notesId}
