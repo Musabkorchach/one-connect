@@ -26,7 +26,7 @@ export function AppointmentProposal({ onClose, onSend }: {
     setError("");
     const utc = date.toISOString().slice(0, 16).replace("T", " ");
     try {
-      if (await onSend(`Appointment proposal\n${utc} UTC`)) onClose();
+      if (await onSend(`Appointment proposal · ${utc} UTC`)) onClose();
       else setError("The proposal could not be sent. Try again.");
     } catch {
       setError("The proposal could not be sent. Try again.");
