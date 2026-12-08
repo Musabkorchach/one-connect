@@ -77,7 +77,7 @@ function forParticipant(record, accountId) {
   };
 }
 
-export async function registerAccountInvoices({ app, db, privateData, writeAccount }) {
+export async function registerAccountInvoices({ app, db, privateData, writeAccount, lookupTestnetProof }) {
   const { state, owner, requirePrivateSession, checkActive } = privateData;
   const bindings = db.collection(identityBindingsCollection);
   await Promise.all([
@@ -155,7 +155,15 @@ export async function registerAccountInvoices({ app, db, privateData, writeAccou
     if (!record || (record.ownerAccountId !== req.user.accountId && !(await activeOwner(record)))) {
       return res.status(404).json({ error: "Invoice not found" });
     }
-    res.json(forParticipant(record, req.user.accountId));
+    const invoice = forParticipant(record, req.user.accountId);
+    if (lookupTestnetProof) {
+      invoice.testnetProof = await lookupTestnetProof(invoice.fingerprint);
+      if (!(await checkActive(req, res))) return;
+      if (record.ownerAccountId !== req.user.accountId && !(await activeOwner(record))) {
+        return res.status(404).json({ error: "Invoice not found" });
+      }
+    }
+    res.json(invoice);
   }));
 
   app.patch("/api/invoices/:number", requirePrivateSession, endpoint(async (req, res) => {

@@ -13,6 +13,9 @@ export type FinalInvoice = {
   notes?: string;
   subtotalAtomic: string;
   fingerprint?: string;
+  testnetProof?: { network: "pi-testnet" } & (
+    { status: "confirmed"; ledger: number } | { status: "unconfirmed" | "unavailable" }
+  );
   paid?: boolean;
   canManage?: boolean;
   shared?: boolean;
@@ -22,15 +25,21 @@ export type FinalInvoice = {
 
 const en = {
   issued: "Issued", total: "Subtotal before tax", seller: "Seller", buyer: "Buyer",
+  proofConfirmed: "Confirmed on Pi Testnet", proofUnconfirmed: "Unconfirmed on Pi Testnet",
+  proofUnavailable: "Pi Testnet verification unavailable", ledger: "Ledger",
   paid: "Paid", unpaid: "Unpaid", fingerprint: "Digital fingerprint", print: "Print / Save as PDF",
 };
 export function invoiceDocumentCopy(language: string): typeof en {
   if (language === "ar") return {
     issued: "تاريخ الإصدار", total: "المجموع قبل الضريبة", seller: "البائع", buyer: "المشتري",
+    proofConfirmed: "موثّقة على Pi Testnet", proofUnconfirmed: "التوثيق غير مؤكّد على Pi Testnet",
+    proofUnavailable: "التحقق على Pi Testnet غير متاح", ledger: "رقم السجل",
     paid: "مدفوعة", unpaid: "غير مدفوعة", fingerprint: "البصمة الرقمية", print: "طباعة أو حفظ PDF",
   };
   if (language === "fr") return {
     issued: "Date d’émission", total: "Sous-total HT", seller: "Vendeur", buyer: "Acheteur",
+    proofConfirmed: "Confirmée sur Pi Testnet", proofUnconfirmed: "Non confirmée sur Pi Testnet",
+    proofUnavailable: "Vérification Pi Testnet indisponible", ledger: "Registre",
     paid: "Payée", unpaid: "Non payée", fingerprint: "Empreinte numérique", print: "Imprimer / Enregistrer en PDF",
   };
   return en;
@@ -79,6 +88,11 @@ export function InvoiceDocument({ invoice, language }: { invoice: FinalInvoice; 
       </b></p>
       {invoice.notes && <p className="whitespace-pre-wrap">{invoice.notes}</p>}
       {invoice.fingerprint && <p className="text-xs">{copy.fingerprint} <bdi className="break-all font-mono">{invoice.fingerprint}</bdi></p>}
+      {invoice.testnetProof && <p className="text-sm">
+        {invoice.testnetProof.status === "confirmed"
+          ? <>{copy.proofConfirmed} · {copy.ledger} <bdi>{invoice.testnetProof.ledger}</bdi></>
+          : invoice.testnetProof.status === "unconfirmed" ? copy.proofUnconfirmed : copy.proofUnavailable}
+      </p>}
     </article>
   );
 }
