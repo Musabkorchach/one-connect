@@ -4,8 +4,9 @@ import { useRef, useState, type FormEvent } from "react";
 import { getChatToolsCopy } from "@/lib/connect/chat-tools-copy";
 import { Sheet } from "./feedback";
 
-export function AppointmentProposal({ onClose, onSend, locale = "en" }: {
+export function AppointmentProposal({ onClose, onSend, locale = "en", title }: {
   locale?: string;
+  title?: string;
   onClose: () => void;
   onSend: (text: string) => Promise<boolean>;
 }) {
@@ -40,7 +41,7 @@ export function AppointmentProposal({ onClose, onSend, locale = "en" }: {
   }
 
   return (
-    <Sheet open title={copy.appointment} onClose={() => { if (!sending.current) onClose(); }}>
+    <Sheet open title={title ?? copy.appointment} onClose={() => { if (!sending.current) onClose(); }}>
       <form className="space-y-3 pb-2" onSubmit={(event) => void submit(event)}>
         <label className="block text-sm">
           {copy.dateTime} ({Intl.DateTimeFormat().resolvedOptions().timeZone})

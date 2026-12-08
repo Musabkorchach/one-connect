@@ -1,5 +1,7 @@
 "use client";
 
+import { isAppointmentProposal, isAppointmentReply } from "@/lib/connect/chat-appointments";
+import { getChatToolsCopy } from "@/lib/connect/chat-tools-copy";
 import { useMemo, useState } from "react";
 import { useConnect } from "@/contexts/connect-context";
 import { Avatar, Header, IconButton, EmptyState, cx } from "./ui";
@@ -85,6 +87,11 @@ function ChatRow({
     if (!last) return "";
     if (last.kind === "image") return t.photo;
     if (last.kind === "file") return last.fileName || t.file;
+    if (last.kind === "text") {
+      const copy = getChatToolsCopy(locale);
+      if (isAppointmentProposal(last.text)) return copy.proposal;
+      if (isAppointmentReply(last.text)) return copy.appointmentResponse;
+    }
     return last.text;
   })();
 

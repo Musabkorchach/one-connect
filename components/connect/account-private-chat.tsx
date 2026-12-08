@@ -13,6 +13,8 @@ import { ConfirmDialog, Sheet } from "./feedback";
 import { ChatShareForm, type ChatShareMode } from "./chat-share-form";
 import { getChatToolsCopy } from "@/lib/connect/chat-tools-copy";
 import { piCardUrl } from "@/lib/connect/pi-card";
+import { chatAppointments } from "@/lib/connect/chat-appointments";
+import { ChatAppointmentMessage } from "./chat-appointment-message";
 import { AppointmentProposal } from "./appointment-proposal";
 import { VoiceRecorder } from "./voice-recorder";
 import type { StartPeerCall } from "./account-peer-calls";
@@ -140,6 +142,7 @@ export function PrivateConversationView({ history, chat, online, sessionToken, u
   history: PrivateHistory; chat: Chat; online: boolean; sessionToken: string; username: string; onError: (message: string) => void;
 }) {
   const conversationId = history.conversationId;
+  const appointmentHistory = chatAppointments(history.messages);
   const canSend = history.canSend && history.peer.state === "active";
   const [forwarding, setForwarding] = useState<Message | null>(null);
   const copy = getChatToolsCopy("en");
@@ -183,7 +186,15 @@ export function PrivateConversationView({ history, chat, online, sessionToken, u
       <ul className="space-y-2">
         {history.messages.map((message) => (
           <li key={message.id}>
-            <ConversationBubble m={message} locale="en" t={t} pushToast={onError} />
+            {appointmentHistory.appointments.has(message.id) || appointmentHistory.replies.has(message.id) ? (
+              <ChatAppointmentMessage message={message} history={appointmentHistory} locale="en"
+                send={canSend && online ? async (text) => {
+                  await chat.send(conversationId, { messageId: crypto.randomUUID(), kind: "text", text });
+                  return true;
+                } : undefined} />
+            ) : (
+              <ConversationBubble m={message} locale="en" t={t} pushToast={onError} />
+            )}
             {online && canForwardMessage(message) && (
               <button type="button" className="me-3 text-sm underline"
                 onClick={() => setForwarding(message)}>{copy.forward}</button>

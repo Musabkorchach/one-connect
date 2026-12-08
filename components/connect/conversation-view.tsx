@@ -17,6 +17,8 @@ import { Sheet, ConfirmDialog, Overlay } from "./feedback";
 import { ChatShareForm, sharedEmailPattern, type ChatShareMode } from "./chat-share-form";
 import { getChatToolsCopy } from "@/lib/connect/chat-tools-copy";
 import { piCardUrl } from "@/lib/connect/pi-card";
+import { chatAppointments, isAppointmentReply } from "@/lib/connect/chat-appointments";
+import { ChatAppointmentMessage } from "./chat-appointment-message";
 import { AppointmentProposal } from "./appointment-proposal";
 import { VoiceRecorder } from "./voice-recorder";
 import {
@@ -372,6 +374,7 @@ const onVideo = (file?: File) => {
         <MessageList
           username={username}
           messages={conv.messages}
+          canRespond={!conv.readOnly}
           locale={lang}
           t={t}
         />
@@ -609,15 +612,17 @@ export function SharedConversationContent({ peer, messages, locale, t, onClose, 
 function MessageList({
   username,
   messages,
+  canRespond,
   locale,
   t,
 }: {
   username: string;
   messages: Message[];
+  canRespond: boolean;
   locale: string;
   t: ReturnType<typeof useConnect>["t"];
 }) {
-  const { deleteMessage, pushToast, contacts, forwardChatMessage } = useConnect();
+  const { deleteMessage, pushToast, contacts, forwardChatMessage, sendMessage } = useConnect();
   const copy = getChatToolsCopy(locale);
   const [forwarding, setForwarding] = useState<Message | null>(null);
   const [selected, setSelected] = useState<Message | null>(null);
@@ -644,6 +649,8 @@ function MessageList({
     }
   };
 
+  const appointmentHistory = chatAppointments(messages);
+  const respond = canRespond ? async (text: string) => (await sendMessage(username, "text", text)) !== false : undefined;
   const groups: { day: string; items: Message[] }[] = [];
 
   for (const m of messages) {
@@ -673,7 +680,11 @@ function MessageList({
               key={`${m.fromMe ? "out" : "in"}:${m.id}`}
               data-read-message-id={!m.fromMe ? m.id : undefined}
             >
-              <ConversationBubble m={m} locale={locale} t={t} pushToast={pushToast} />
+              {appointmentHistory.appointments.has(m.id) || appointmentHistory.replies.has(m.id) ? (
+                <ChatAppointmentMessage message={m} history={appointmentHistory} locale={locale} send={respond} />
+              ) : (
+                <ConversationBubble m={m} locale={locale} t={t} pushToast={pushToast} />
+              )}
 
               <div
                 className={cx(
@@ -996,7 +1007,7 @@ function ChatAttachment({
 }
 
 export function canForwardMessage(message: Message) {
-  return message.kind === "text" ? Boolean(message.text.trim())
+  return message.kind === "text" ? Boolean(message.text.trim()) && !isAppointmentReply(message.text)
     : message.kind === "image" ? Boolean(message.imageId) : Boolean(message.attachmentId);
 }
 
@@ -1105,7 +1116,7 @@ export function ConversationBubble({
           <a className="break-all text-sm underline" href={link.href} dir="ltr">{link.label}</a>
         ) : (
           <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
-            {m.text.replace(/^Appointment proposal(?:\s*·\s*|\s*)(?=\d{4}-\d{2}-\d{2} )/,
+            {isAppointmentReply(m.text) ? getChatToolsCopy(locale).appointmentResponse : m.text.replace(/^Appointment proposal(?:\s*·\s*|\s*)(?=\d{4}-\d{2}-\d{2} )/,
               `${getChatToolsCopy(locale).proposal} · `)}
           </p>
         )}
