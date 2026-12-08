@@ -21,6 +21,12 @@ import {
 } from "./icons";
 import { formatDate, timeAgo, type Email, type EmailFolder } from "@/lib/connect/data";
 
+function forwardEmailCopy(lang: string) {
+  if (lang === "ar") return { action: "إعادة توجيه", heading: "رسالة مُعاد توجيهها", from: "من", date: "التاريخ", attachmentError: "تعذّر تحميل المرفق الأصلي. حاول مجددًا أو أزله قبل الإرسال." };
+  if (lang === "fr") return { action: "Transférer", heading: "Message transféré", from: "De", date: "Date", attachmentError: "Impossible de charger la pièce jointe d’origine. Réessayez ou retirez-la avant envoi." };
+  return { action: "Forward", heading: "Forwarded message", from: "From", date: "Date", attachmentError: "Could not load the original attachment. Try again or remove it before sending." };
+}
+
 type MailboxViewProps = Pick<ReturnType<typeof useConnect>,
   "t" | "lang" | "emails" | "sendEmail" | "markEmailRead" | "deleteEmail" | "pushToast" | "contacts"
 > & { saveDraft?: ReturnType<typeof useConnect>["saveDraft"]; internalOnly?: boolean };
@@ -36,6 +42,7 @@ export function MailboxView({ mailbox }: { mailbox: MailboxViewProps }) {
   const [composeOpen, setComposeOpen] = useState(false);
   const [reading, setReading] = useState<Email | null>(null);
   const [replyTo, setReplyTo] = useState<Email | null>(null);
+  const [forwarding, setForwarding] = useState(false);
 
   const folderEmails = useMemo(
     () => emails.filter((e) => e.folder === folder).sort((a, b) => b.at - a.at),
@@ -56,6 +63,7 @@ export function MailboxView({ mailbox }: { mailbox: MailboxViewProps }) {
           <IconButton
             className="h-9 w-9 bg-primary text-primary-foreground"
             onClick={() => {
+              setForwarding(false);
               setReplyTo(null);
               setComposeOpen(true);
             }}
@@ -92,6 +100,7 @@ export function MailboxView({ mailbox }: { mailbox: MailboxViewProps }) {
               <button
                 onClick={() => {
                   if (e.folder === "drafts") {
+                    setForwarding(false);
                     setReplyTo(e);
                     setComposeOpen(true);
                   } else {
@@ -136,8 +145,15 @@ export function MailboxView({ mailbox }: { mailbox: MailboxViewProps }) {
         mailbox={mailbox}
         email={saveDraft ? reading : emails.find((email) => email.id === reading?.id) ?? null}
         onClose={() => setReading(null)}
+        onForward={(e) => {
+          setReading(null);
+          setForwarding(true);
+          setReplyTo(e);
+          setComposeOpen(true);
+        }}
         onReply={(e) => {
           setReading(null);
+          setForwarding(false);
           setReplyTo(e);
           setComposeOpen(true);
         }}
@@ -148,6 +164,7 @@ export function MailboxView({ mailbox }: { mailbox: MailboxViewProps }) {
         open={composeOpen}
         onClose={() => setComposeOpen(false)}
         replyTo={replyTo}
+        forwarding={forwarding}
       />
     </div>
   );
@@ -158,11 +175,13 @@ function ReadEmail({
   email,
   onClose,
   onReply,
+  onForward,
 }: {
   mailbox: MailboxViewProps;
   email: Email | null;
   onClose: () => void;
   onReply: (e: Email) => void;
+  onForward: (e: Email) => void;
 }) {
   const { t, markEmailRead, deleteEmail, lang, pushToast } = mailbox;
   const { sessionToken, isCurrentSession } = usePiAuth();
@@ -306,11 +325,18 @@ function ReadEmail({
             </div>
           )}
 
-          {email.folder !== "drafts" && !email.peerDeleted && (
-            <Button variant="primary" className="mt-6 w-full py-3.5" onClick={() => onReply(email)}>
-              <IconSend className="h-5 w-5 rtl:rotate-180" />
-              {t.reply}
-            </Button>
+          {email.folder !== "drafts" && (
+            <div className="mt-6 flex flex-wrap gap-2">
+              {!email.peerDeleted && (
+                <Button variant="primary" className="flex-1 py-3.5" onClick={() => onReply(email)}>
+                  <IconSend className="h-5 w-5 rtl:rotate-180" />
+                  {t.reply}
+                </Button>
+              )}
+              <Button className="flex-1 py-3.5" onClick={() => onForward(email)}>
+                {forwardEmailCopy(lang).action}
+              </Button>
+            </div>
           )}
         </div>
       )}
@@ -342,13 +368,17 @@ function ComposeEmail({
   open,
   onClose,
   replyTo,
+  forwarding,
 }: {
   mailbox: MailboxViewProps;
   open: boolean;
   onClose: () => void;
   replyTo: Email | null;
+  forwarding: boolean;
 }) {
-  const { t, sendEmail, saveDraft, pushToast, contacts, internalOnly } = mailbox;
+  const { t, lang, sendEmail, saveDraft, pushToast, contacts, internalOnly } = mailbox;
+  const { sessionToken, isCurrentSession } = usePiAuth();
+  const copy = forwardEmailCopy(lang);
   const [to, setTo] = useState("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
@@ -361,12 +391,20 @@ function ComposeEmail({
   const sendingRef = useRef(false);
   const requestRef = useRef<{ key: string; id: string } | null>(null);
 
-  // seed from reply/draft when opened
-  if (open && initialized.current !== (replyTo?.id || "new")) {
-    initialized.current = replyTo?.id || "new";
+  const composeKey = `${forwarding ? "forward" : "compose"}:${replyTo?.id || "new"}`;
+  if (open && initialized.current !== composeKey) {
+    initialized.current = composeKey;
     setAttachmentFile(null);
     requestRef.current = null;
-    if (replyTo?.folder === "drafts") {
+    if (forwarding && replyTo) {
+      setTo("");
+      setSubject((/^(?:Fwd|Fw|Tr):/i.test(replyTo.subject) ? replyTo.subject : `Fwd: ${replyTo.subject}`).slice(0, 120));
+      const sender = replyTo.senderName;
+      const header = `--- ${copy.heading} ---\n${copy.from}: ${sender}\n${copy.date}: ${formatDate(replyTo.at, lang)}\n\n`;
+      setBody(header.length + replyTo.body.length <= 4000 ? header + replyTo.body : replyTo.body);
+      setAttachmentName(replyTo.attachmentId ? replyTo.attachmentName || t.file : undefined);
+      setAttachmentSize(replyTo.attachmentId ? replyTo.attachmentSize : undefined);
+    } else if (replyTo?.folder === "drafts") {
       setTo(replyTo.recipient);
       setSubject(replyTo.subject);
       setBody(replyTo.body);
@@ -413,6 +451,20 @@ function ComposeEmail({
     setSending(true);
 
     try {
+      let file = attachmentFile;
+      if (!file && forwarding && replyTo?.attachmentId && attachmentName) {
+        try {
+          if (!sessionToken) throw new Error();
+          const blob = await downloadEmailAttachment(sessionToken, replyTo.id);
+          if (!isCurrentSession(sessionToken)) return;
+          if (attachmentSize !== undefined && blob.size !== attachmentSize) throw new Error();
+          file = new File([blob], attachmentName, { type: blob.type });
+          setAttachmentFile(file);
+        } catch {
+          pushToast(copy.attachmentError, "error");
+          return;
+        }
+      }
       const key = JSON.stringify([
         recipient,
         subject.trim() || "(no subject)",
@@ -435,7 +487,7 @@ function ComposeEmail({
         attachmentName,
         attachmentSize,
         requestRef.current.id,
-        attachmentFile ?? undefined,
+        file ?? undefined,
       );
 
       if (sent) {
@@ -471,8 +523,8 @@ function ComposeEmail({
       onClose={() => {
         if (!sendingRef.current) onClose();
       }}
-      title={t.compose}
-      right={saveDraft && (
+      title={forwarding ? copy.action : t.compose}
+      right={saveDraft && !(forwarding && attachmentName) && (
         <IconButton className="h-9 w-9 text-gold" onClick={draft} aria-label={t.saveDraft}>
           <IconEdit className="h-5 w-5" />
         </IconButton>
