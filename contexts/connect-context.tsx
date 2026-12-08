@@ -416,6 +416,28 @@ export function ConnectProvider({ children }: { children: ReactNode }) {
         onLoadError: () => setStorageNotice(true),
       });
       accountMailbox.current = mailbox;
+      let contactTimer: ReturnType<typeof setTimeout>;
+      const refreshContacts = async () => {
+        try {
+          await Promise.all([
+            requestPrivateData(sessionToken, abort.signal, "/contacts").then(({ contacts: items }) => {
+              if (!current() || !Array.isArray(items)) return;
+              contactsRef.current = sanitizeContacts({ items: items.filter((item) => item?.state === "active") });
+              setContacts(contactsRef.current);
+            }),
+            requestPrivateData(sessionToken, abort.signal, "/contact-requests").then(({ requests: incoming }) => {
+              if (!current()) return;
+              requestsRef.current = sanitizeRequests({ items: incoming });
+              setRequests(requestsRef.current);
+            }).catch(() => {}),
+          ]);
+        } catch {
+          if (current()) setStorageNotice(true);
+        } finally {
+          if (current()) contactTimer = setTimeout(refreshContacts, 15000);
+        }
+      };
+      void refreshContacts();
       void Promise.all([
         requestPrivateData(sessionToken, abort.signal, "/profile").then(({ profile: blob }) => {
           if (!current()) return;
@@ -424,11 +446,6 @@ export function ConnectProvider({ children }: { children: ReactNode }) {
           profileRef.current = { ...next, username: owner, piUsername: owner };
           setProfile(profileRef.current);
           setReady(true);
-        }),
-        requestPrivateData(sessionToken, abort.signal, "/contacts").then(({ contacts: items }) => {
-          if (!current() || !Array.isArray(items)) return;
-          contactsRef.current = sanitizeContacts({ items: items.filter((item) => item?.state === "active") });
-          setContacts(contactsRef.current);
         }),
         api.get(KEYS.calls).then((record) => {
           if (!current() || !record) return;
@@ -445,6 +462,7 @@ export function ConnectProvider({ children }: { children: ReactNode }) {
       ]).catch(() => { if (current()) setStorageNotice(true); });
       return () => {
         abort.abort();
+        clearTimeout(contactTimer);
         chat.close();
         mailbox.close();
         accountChat.current = null;
@@ -1280,9 +1298,31 @@ if (sessionToken && piUsername) {
 return "added";
   };
 
+  const answerContactRequest = async (id: string, decision: "accepted" | "declined") => {
+    const signal = accountChat.current?.signal;
+    if (!sessionToken || !signal) return;
+    try {
+      await requestPrivateData(sessionToken, signal, `/contact-requests/${encodeURIComponent(id)}/respond`,
+        "POST", { decision });
+      if (signal.aborted || !isCurrentSession(sessionToken)) return;
+      requestsRef.current = requestsRef.current.filter((item) => item.id !== id);
+      setRequests(requestsRef.current);
+      if (decision === "accepted") pushToast(t.contactAdded, "success");
+    } catch (error) {
+      if (!signal.aborted && isCurrentSession(sessionToken)) {
+        pushToast(error instanceof Error ? error.message : t.addByUsername, "error");
+      }
+    }
+  };
+
   const acceptRequest = (id: string) => {
+    if (production) {
+      void answerContactRequest(id, "accepted");
+      return;
+    }
     const req = requestsRef.current.find((r) => r.id === id);
     if (!req) return;
+    pushToast(t.contactAdded, "success");
     commitRequests(requestsRef.current.filter((r) => r.id !== id));
     if (!isContact(req.username)) {
       const c: Contact = {
@@ -1299,6 +1339,10 @@ return "added";
     }
   };
   const declineRequest = (id: string) => {
+    if (production) {
+      void answerContactRequest(id, "declined");
+      return;
+    }
     commitRequests(requestsRef.current.filter((r) => r.id !== id), true);
   };
 

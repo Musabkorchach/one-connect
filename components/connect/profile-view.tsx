@@ -3,6 +3,8 @@
 import { PI_NETWORK_CONFIG } from "@/lib/system-config";
 import { useRef, useState } from "react";
 import Link from "next/link";
+import { QRCodeSVG } from "qrcode.react";
+import { piCardUrl } from "@/lib/connect/pi-card";
 import { useConnect } from "@/contexts/connect-context";
 import { Avatar, Header, Button, IconButton, TextInput, cx } from "./ui";
 import { Sheet } from "./feedback";
@@ -63,7 +65,8 @@ export function CallSecurityView({ peer, changedKey, onBack }: {
 
 export function ProfileView({ onOpenCallSecurity }: { onOpenCallSecurity: () => void }) {
   const { t, profile, setLanguage, pushToast, logout, updateProfile } = useConnect();
-  const { sessionToken } = usePiAuth();
+  const { sessionToken, piUsername } = usePiAuth();
+  const [cardOpen, setCardOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [langOpen, setLangOpen] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
@@ -83,20 +86,24 @@ export function ProfileView({ onOpenCallSecurity }: { onOpenCallSecurity: () => 
   const currentLang = LANGUAGES.find((l) => l.id === profile.language);
   const shareLabel = profile.language === "ar" ? "مشاركة One Connect" :
     profile.language === "fr" ? "Partager One Connect" : "Share One Connect";
-  const shareApp = async () => {
+  const cardUrl = sessionToken && PI_NETWORK_CONFIG.PRODUCTION_REVIEW
+    ? piCardUrl(piUsername ?? "") : null;
+  const cardLabel = profile.language === "ar" ? "بطاقة Pi" :
+    profile.language === "fr" ? "Carte Pi" : "Pi card";
+  const share = async (url: string, title: string) => {
     if (typeof navigator.share === "function") {
       try {
-        await navigator.share({ title: t.appName, url: productionPiNetOrigin });
+        await navigator.share({ title, url });
         return;
       } catch (error) {
         if (error instanceof Error && error.name === "AbortError") return;
       }
     }
     try {
-      await navigator.clipboard.writeText(productionPiNetOrigin);
+      await navigator.clipboard.writeText(url);
       pushToast(t.copied || "Copied to clipboard", "success");
     } catch {
-      pushToast(productionPiNetOrigin, "default");
+      pushToast(url, "default");
     }
   };
 
@@ -134,9 +141,29 @@ export function ProfileView({ onOpenCallSecurity }: { onOpenCallSecurity: () => 
           {copied ? <IconCheck className="h-5 w-5 text-success" /> : <IconCopy className="h-5 w-5 text-muted-foreground" />}
         </button>
         {PI_NETWORK_CONFIG.PRODUCTION_REVIEW && (
-          <Button variant="outline" className="mt-2 w-full" onClick={() => void shareApp()}>{shareLabel}</Button>
+          <Button variant="outline" className="mt-2 w-full" onClick={() => void share(productionPiNetOrigin, t.appName)}>{shareLabel}</Button>
         )}
       </div>
+
+      {cardUrl && (
+        <>
+          <div className="mt-2 px-4">
+            <Button variant="outline" className="w-full" onClick={() => setCardOpen(true)}>{cardLabel}</Button>
+          </div>
+          <Sheet open={cardOpen} onClose={() => setCardOpen(false)} title={cardLabel}>
+            <div className="flex flex-col items-center gap-4 px-4 pb-4">
+              <p dir="ltr" className="font-semibold">@{piUsername}</p>
+              <QRCodeSVG value={cardUrl} size={176} marginSize={4} title={cardLabel} />
+              <input dir="ltr" readOnly aria-label={cardLabel} value={cardUrl}
+                onFocus={(event) => event.currentTarget.select()} className="w-full rounded-xl border p-2 text-sm" />
+              <Button variant="outline" onClick={() => void share(cardUrl, `@${piUsername}`)}>
+                {profile.language === "ar" ? "مشاركة الرابط" :
+                  profile.language === "fr" ? "Partager le lien" : "Share link"}
+              </Button>
+            </div>
+          </Sheet>
+        </>
+      )}
 
       {/* status */}
       <div className="mt-4 px-4">
