@@ -36,6 +36,7 @@ import { selectVerifiedCallSockets, validCallProof, VERIFIED_CALL_PROTOCOL } fro
 import { allowsCallTestEvent, allowsCallTestRoute, callIntegrationSettings, callTestSettings } from "./call-test-settings.js";
 
 import { registerAccountInvoices } from "./account-invoices.js";
+import { createInvoiceTestnetLookup } from "./invoice-testnet-proof.js";
 
 config();
 
@@ -280,7 +281,13 @@ const accountCalls = bindAccounts ? await createAccountCalls({
 const privateData = bindAccounts ? await createPrivateData({
   app, db, writeAccount, authenticateSession, normalizeMessagingUsername,
 }) : null;
-if (privateData) await registerAccountInvoices({ app, db, privateData, writeAccount });
+if (privateData) {
+  const testnetInvoiceContract = process.env.ONECONNECT_INVOICE_TESTNET_CONTRACT;
+  const lookupTestnetProof = !production && !isolatedCalls && testnetInvoiceContract
+    ? createInvoiceTestnetLookup(testnetInvoiceContract)
+    : undefined;
+  await registerAccountInvoices({ app, db, privateData, writeAccount, lookupTestnetProof });
+}
 if (privateData && !production) {
   registerSubscriptionStatus({
     app, db, privateData, settings: subscriptionSettings(process.env), useFixtures: useSubscriptionFixtures,
