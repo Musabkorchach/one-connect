@@ -1,11 +1,11 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ConnectProvider, useConnect } from "@/contexts/connect-context";
 import { useCallController } from "@/lib/connect/use-call-controller";
 import { useCallRingtone } from "@/lib/connect/use-call-ringtone";
 import { LiveCallScreen } from "@/lib/connect/live-call-screen";
-import { LoadingScreen, ToastHost, StorageNotice } from "./feedback";
+import { LoadingScreen, ToastHost, StorageNotice, Sheet } from "./feedback";
 import { SetupView } from "./setup-view";
 import { BottomNav } from "./bottom-nav";
 import { ChatsView } from "./chats-view";
@@ -25,6 +25,7 @@ import { PstnCallScreen } from "./pstn-call-screen";
 import { usePiAuth } from "@/contexts/pi-auth-context";
 import { disconnectedAccountTransport, useAccountCallTransport } from "./account-peer-calls";
 import { PI_NETWORK_CONFIG } from "@/lib/system-config";
+import { readPiCard } from "@/lib/connect/pi-card";
 
 
 const CALL_CONFIGURATION: RTCConfiguration = {
@@ -38,6 +39,10 @@ function AppInner() {
   const { sessionToken } = usePiAuth();
   const production = PI_NETWORK_CONFIG.PRODUCTION_REVIEW;
   const accountTransport = useAccountCallTransport(production ? sessionToken : null);
+  const [sharedPiUsername, setSharedPiUsername] = useState<string | null>(null);
+  useEffect(() => {
+    if (production) setSharedPiUsername(readPiCard(window.location.search));
+  }, [production]);
   const [tab, setTab] = useState<TabId>("chats");
   const [callSecurity, setCallSecurity] = useState<{ owner: string }>();
   const currentCallSecurity = callSecurity?.owner === profile.username ? callSecurity : undefined;
@@ -135,6 +140,13 @@ pstnBusyRef.current = isPstnBusy;
       ) : (
         <ProfileView onOpenCallSecurity={() => setCallSecurity({ owner: profile.username })} />
       ))}
+
+      {sharedPiUsername && (
+        <Sheet open onClose={() => setSharedPiUsername(null)}
+          title={profile.language === "ar" ? "بطاقة Pi" : profile.language === "fr" ? "Carte Pi" : "Pi card"}>
+          <p dir="ltr" className="px-4 pb-6 text-center text-lg font-semibold">@{sharedPiUsername}</p>
+        </Sheet>
+      )}
 
       <BottomNav tab={tab} onChange={(next) => { setCallSecurity(undefined); setTab(next); }} />
 
