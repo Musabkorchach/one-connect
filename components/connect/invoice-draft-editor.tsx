@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { LangId } from "@/lib/connect/data";
 import type { getDict } from "@/lib/connect/i18n";
+import { InvoiceDraftTimestamp } from "./invoice-draft-timestamp";
 import { InvoiceDraftLines, invoiceLineCopy } from "./invoice-draft-lines";
 import { draftLineFromForm, draftLineToForm } from "@/lib/connect/invoicing/draft-lines";
 import { InvoicePartyFields } from "./invoice-party-fields";
@@ -168,6 +169,9 @@ export function InvoiceDraftEditor({
         {t.invoicesEditDraft}
       </h1>
 
+      <p className="mt-2 text-sm text-muted-foreground">
+        <InvoiceDraftTimestamp value={draft.createdAt} language={language} kind="created" />
+      </p>
       <p className="mb-6 mt-2 text-sm text-muted-foreground">
         {t.invoicesDraftHint}
       </p>

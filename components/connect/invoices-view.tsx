@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { usePiAuth } from "@/contexts/pi-auth-context";
+import { InvoiceDraftTimestamp } from "./invoice-draft-timestamp";
 import { InvoiceDraftEditor } from "./invoice-draft-editor";
 import type { InvoiceDraftSnapshot } from "@/lib/connect/invoicing/draft-repository";
 import { FileText } from "lucide-react";
@@ -196,16 +197,7 @@ export function InvoicesPanel({ language, t = getDict(language) }: { language: L
                 </p>
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                   <span>{t.drafts}</span>
-                  <time dateTime={draft.updatedAt}>
-                    {new Date(draft.updatedAt).toLocaleDateString(
-                      language,
-                      {
-                        year: "numeric",
-                        month: "short",
-                        day: "numeric",
-                      },
-                    )}
-                  </time>
+                  <InvoiceDraftTimestamp value={draft.updatedAt} language={language} kind="updated" />
                 </div>
                                 <button
                   type="button"
