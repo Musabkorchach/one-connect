@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { usePiAuth } from "@/contexts/pi-auth-context";
+import { InvoiceLookup } from "./invoice-lookup";
 import { InvoiceDraftTimestamp } from "./invoice-draft-timestamp";
 import { InvoiceDraftEditor } from "./invoice-draft-editor";
 import type { InvoiceDraftSnapshot } from "@/lib/connect/invoicing/draft-repository";
@@ -114,6 +115,15 @@ export function InvoicesPanel({ language, t = getDict(language) }: { language: L
           {saving ? t.invoicesSaving : t.invoicesCreateDraft}
         </span>
       </button>
+
+      {privateDataOwner && sessionToken && (
+        <InvoiceLookup key={sessionToken} language={language} revision={revision} canIssue={canCreate}
+          drafts={drafts.map((draft) => ({
+            id: draft.id,
+            label: draft.content.buyer?.legalName.trim() || draft.content.lines?.[0]?.description.trim() ||
+              `${t.drafts} · ${new Date(draft.createdAt).toLocaleString(language)}`,
+          }))} onIssued={reload} />
+      )}
 
       {createError && (
         <div

@@ -35,6 +35,8 @@ import {
 import { selectVerifiedCallSockets, validCallProof, VERIFIED_CALL_PROTOCOL } from "./verified-call-protocol.js";
 import { allowsCallTestEvent, allowsCallTestRoute, callIntegrationSettings, callTestSettings } from "./call-test-settings.js";
 
+import { registerAccountInvoices } from "./account-invoices.js";
+
 config();
 
 const callTestEntry = resolve(process.argv[1] ?? "") === fileURLToPath(new URL("./call-test-server.js", import.meta.url));
@@ -278,6 +280,7 @@ const accountCalls = bindAccounts ? await createAccountCalls({
 const privateData = bindAccounts ? await createPrivateData({
   app, db, writeAccount, authenticateSession, normalizeMessagingUsername,
 }) : null;
+if (privateData) registerAccountInvoices({ app, privateData, writeAccount });
 if (privateData && !production) {
   registerSubscriptionStatus({
     app, db, privateData, settings: subscriptionSettings(process.env), useFixtures: useSubscriptionFixtures,

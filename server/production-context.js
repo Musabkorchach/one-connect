@@ -26,6 +26,8 @@ const accountRoutes = [
   ["GET", /^\/api\/contact-requests\/peer\/[a-z0-9._-]{1,32}$/i],
   ["POST", /^\/api\/contact-requests\/[a-f0-9]{24}\/respond$/i],
   ["GET,PUT", /^\/api\/state\/connect\.(profile|contacts|calls|emails|invoice-drafts)$/],
+  ["GET", /^\/api\/invoices\/INV-[0-9a-f]{20}$/i],
+  ["POST", /^\/api\/invoices\/issue$/],
   ["GET,POST", /^\/api\/chat\/conversations$/],
   ["GET", /^\/api\/chat\/conversations\/[a-f\d]{64}$/i],
   ["POST", /^\/api\/chat\/(attachments|images)$/],
