@@ -14,7 +14,7 @@ const syntheticInvoice = {
 
 test("a synthetic invoice produces a stable 32-byte fingerprint", () => {
   const digest = invoiceFingerprint(syntheticInvoice);
-  assert.match(digest, /^[a-f0-9]{64}$/);
+  assert.equal(digest, "a7a3db0f7aaa469b0c2270f2fa9e25e811e0407732af180188dc14c42c038c00");
   assert.equal(Buffer.from(digest, "hex").length, 32);
   assert.equal(invoiceFingerprint(Object.fromEntries(Object.entries(syntheticInvoice).reverse())), digest);
   assert.notEqual(invoiceFingerprint({ ...syntheticInvoice, subtotalAtomic: "2801" }), digest);
