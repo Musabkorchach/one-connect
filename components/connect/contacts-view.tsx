@@ -81,10 +81,7 @@ export function ContactsView({
                 </div>
                 <IconButton
                   className="h-9 w-9 bg-success/15 text-success"
-                  onClick={() => {
-                    acceptRequest(r.id);
-                    pushToast(t.contactAdded, "success");
-                  }}
+                  onClick={() => acceptRequest(r.id)}
                   aria-label={t.accept}
                 >
                   <IconCheck className="h-5 w-5" />

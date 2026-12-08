@@ -68,6 +68,7 @@ async function erasePrivateData(db, accountId, session) {
   for (const name of ["account_private_state", "account_private_contacts"]) {
     await db.collection(name).deleteMany(owner, { session });
   }
+  await db.collection("account_contact_requests").deleteMany({ participants: accountId }, { session });
   const logs = db.collection("account_call_logs");
   await logs.deleteMany({ participantAccountIds: [accountId] }, { session });
   await logs.updateMany({ participantAccountIds: accountId }, { $pull: { participantAccountIds: accountId } }, { session });
@@ -114,6 +115,7 @@ export async function verifyDataCleanup(db, accountId, session) {
   const checks = [
     ["account_private_state", { ownerAccountId: accountId }],
     ["account_private_contacts", { ownerAccountId: accountId }],
+    ["account_contact_requests", { participants: accountId }],
     ["account_pstn_attempts", { ownerAccountId: accountId }],
     ["account_call_logs", { participantAccountIds: accountId }],
     ["emails", { accountScoped: true, $or: [
