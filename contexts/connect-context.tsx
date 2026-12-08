@@ -1465,6 +1465,7 @@ return "added";
 
       commitChats(updated, true);
     }
+    return Promise.resolve(emitted);
   };
 
     const deleteMessage = async (

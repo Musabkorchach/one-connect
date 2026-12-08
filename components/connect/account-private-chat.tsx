@@ -10,6 +10,7 @@ import type { MsgKind } from "@/lib/connect/data";
 import { getDict } from "@/lib/connect/i18n";
 import { ConversationBubble } from "./conversation-view";
 import { ConfirmDialog, Sheet } from "./feedback";
+import { AppointmentProposal } from "./appointment-proposal";
 import { VoiceRecorder } from "./voice-recorder";
 import type { StartPeerCall } from "./account-peer-calls";
 
@@ -191,6 +192,7 @@ function PrivateComposer({ conversationId, chat, online, sessionToken, onError }
 }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [appointmentOpen, setAppointmentOpen] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const requests = useRef<AbortController | null>(null);
   const sending = useRef(false);
@@ -270,7 +272,13 @@ function PrivateComposer({ conversationId, chat, online, sessionToken, onError }
             </label>
           ))}
         <button type="button" className="underline" disabled={!online || busy} onClick={() => setVoiceOpen(true)}>Voice message</button>
+        <button type="button" className="underline" disabled={!online || busy}
+          onClick={() => setAppointmentOpen(true)}>Propose an appointment</button>
       </div>
+      {appointmentOpen && (
+        <AppointmentProposal onClose={() => setAppointmentOpen(false)}
+          onSend={(proposal) => send("text", proposal)} />
+      )}
       <Sheet open={voiceOpen} title="Voice message" onClose={() => { if (!busy) setVoiceOpen(false); }}>
         <VoiceRecorder disabled={!online || busy} onSend={async (file) => {
           const sent = await send("voice", "", file);

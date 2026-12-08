@@ -14,6 +14,7 @@ import { useEffect, useRef, useState } from "react";
 import { useConnect } from "@/contexts/connect-context";
 import { Avatar, Button, IconButton, TextInput, cx } from "./ui";
 import { Sheet, ConfirmDialog } from "./feedback";
+import { AppointmentProposal } from "./appointment-proposal";
 import { VoiceRecorder } from "./voice-recorder";
 import {
   IconBack,
@@ -64,6 +65,7 @@ export function ConversationView({
   const contact = contacts.find((c) => c.username === username);
   const [text, setText] = useState("");
   const [attachOpen, setAttachOpen] = useState(false);
+  const [appointmentOpen, setAppointmentOpen] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [typing, setTyping] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -474,7 +476,17 @@ const onVideo = (file?: File) => {
       <span className="text-sm font-semibold">Video</span>
     </button>
   </div>
+  {!conv.readOnly && (
+    <button type="button" className="py-2 text-sm font-semibold text-primary"
+      onClick={() => { setAttachOpen(false); setAppointmentOpen(true); }}>
+      Propose an appointment
+    </button>
+  )}
 </Sheet>
+{appointmentOpen && !conv.readOnly && (
+  <AppointmentProposal key={username} onClose={() => setAppointmentOpen(false)}
+    onSend={async (proposal) => (await sendMessage(username, "text", proposal)) !== false} />
+)}
 <Sheet
   open={voiceOpen}
   onClose={() => {
