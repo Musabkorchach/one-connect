@@ -8,7 +8,7 @@ import {
 import { deleteChatMessage, uploadChatAttachment, uploadChatImage } from "@/lib/api-client";
 import type { MsgKind } from "@/lib/connect/data";
 import { getDict } from "@/lib/connect/i18n";
-import { ConversationBubble } from "./conversation-view";
+import { ConversationBubble, SharedConversationContent } from "./conversation-view";
 import { ConfirmDialog, Sheet } from "./feedback";
 import { AppointmentProposal } from "./appointment-proposal";
 import { VoiceRecorder } from "./voice-recorder";
@@ -138,6 +138,7 @@ export function PrivateConversationView({ history, chat, online, sessionToken, u
 }) {
   const conversationId = history.conversationId;
   const canSend = history.canSend && history.peer.state === "active";
+  const [sharedOpen, setSharedOpen] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const deleting = useRef(false);
   const t = getDict("en");
@@ -164,7 +165,15 @@ export function PrivateConversationView({ history, chat, online, sessionToken, u
 
   return (
     <section className="space-y-3" aria-label={history.peer.label}>
-      <h2 className="text-lg font-semibold">{history.peer.label}</h2>
+      <h2 className="text-lg font-semibold">
+        <button type="button" aria-haspopup="dialog" onClick={() => setSharedOpen(true)}>
+          {history.peer.label}
+        </button>
+      </h2>
+      {sharedOpen && (
+        <SharedConversationContent peer={history.peer.label} messages={history.messages} locale="en"
+          t={t} onClose={() => setSharedOpen(false)} pushToast={onError} />
+      )}
       {!canSend && <p role="status">Read-only conversation</p>}
       <ul className="space-y-2">
         {history.messages.map((message) => (

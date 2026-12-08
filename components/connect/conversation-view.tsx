@@ -13,7 +13,7 @@ import { usePiAuth } from "@/contexts/pi-auth-context";
 import { useEffect, useRef, useState } from "react";
 import { useConnect } from "@/contexts/connect-context";
 import { Avatar, Button, IconButton, TextInput, cx } from "./ui";
-import { Sheet, ConfirmDialog } from "./feedback";
+import { Sheet, ConfirmDialog, Overlay } from "./feedback";
 import { AppointmentProposal } from "./appointment-proposal";
 import { VoiceRecorder } from "./voice-recorder";
 import {
@@ -64,6 +64,7 @@ export function ConversationView({
   const conv = getChat(username);
   const contact = contacts.find((c) => c.username === username);
   const [text, setText] = useState("");
+  const [sharedPeer, setSharedPeer] = useState<string | null>(null);
   const [attachOpen, setAttachOpen] = useState(false);
   const [appointmentOpen, setAppointmentOpen] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
@@ -318,12 +319,13 @@ const onVideo = (file?: File) => {
             <IconBack className="h-5 w-5" />
           </IconButton>
           <Avatar name={conv.name} color={conv.color} online={contact?.online} size={40} />
-          <div className="min-w-0 flex-1">
+          <button type="button" className="min-w-0 flex-1 text-start" aria-haspopup="dialog"
+            onClick={() => setSharedPeer(username)}>
             <p className="truncate font-semibold leading-tight">{conv.name}</p>
             <p className={cx("truncate text-xs", typing ? "text-gold animate-pulse" : contact?.online ? "text-success" : "text-muted-foreground")}>
               {typing ? "typing..." : contact?.online ? t.online : conv.username ? `@${conv.username}` : ""}
             </p>
-          </div>
+          </button>
           {!conv.readOnly && <><IconButton
             className="h-9 w-9 text-turquoise"
             onClick={() =>
@@ -347,6 +349,11 @@ const onVideo = (file?: File) => {
           </IconButton></>}
         </div>
       </header>
+
+      {sharedPeer === username && (
+        <SharedConversationContent peer={conv.name} messages={conv.messages} locale={lang}
+          t={t} onClose={() => setSharedPeer(null)} pushToast={pushToast} />
+      )}
 
       {/* messages */}
         <div
@@ -510,6 +517,78 @@ const onVideo = (file?: File) => {
       {/* in-chat pay */}
 
     </div>
+  );
+}
+
+export function SharedConversationContent({ peer, messages, locale, t, onClose, pushToast }: {
+  peer: string;
+  messages: Message[];
+  locale: string;
+  t: ReturnType<typeof useConnect>["t"];
+  onClose: () => void;
+  pushToast: (message: string) => void;
+}) {
+  const [section, setSection] = useState<"media" | "links" | "files">("media");
+  const labels = locale === "ar"
+    ? { media: "الوسائط", links: "الروابط", files: "الملفات", empty: "لا توجد عناصر مشتركة هنا بعد." }
+    : locale === "fr"
+      ? { media: "Médias", links: "Liens", files: "Fichiers", empty: "Aucun élément partagé pour le moment." }
+      : { media: "Media", links: "Links", files: "Files", empty: "Nothing shared here yet." };
+  const newestFirst = [...messages].sort((a, b) => b.at - a.at);
+  const links = new Set<string>();
+  if (section === "links") {
+    for (const message of newestFirst) {
+      if (message.kind !== "text") continue;
+      for (const candidate of message.text.match(/https?:\/\/[^\s<>"']+/giu) ?? []) {
+        let url: URL;
+        try {
+          url = new URL(candidate.replace(/[.,!?;،؛؟)\]}]+$/u, ""));
+        } catch {
+          continue;
+        }
+        if (!url.username && !url.password) links.add(url.href);
+      }
+    }
+  }
+  const attachments = section === "links" ? [] : newestFirst.filter((message) =>
+    section === "files" ? message.kind === "file" && message.attachmentId
+      : message.kind === "image" ? message.imageId
+        : (message.kind === "video" || message.kind === "voice") && message.attachmentId
+  );
+
+  return (
+    <Overlay open title={peer} onClose={onClose}>
+      <section role="dialog" aria-modal="true" aria-label={peer} className="space-y-4 p-3">
+        <div className="flex flex-wrap gap-2">
+          {(["media", "links", "files"] as const).map((item) => (
+            <button type="button" key={item} aria-pressed={section === item}
+              onClick={() => setSection(item)}
+              className={cx("rounded-full px-4 py-2 text-sm font-medium",
+                section === item ? "bg-primary text-primary-foreground" : "bg-card")}>
+              {labels[item]}
+            </button>
+          ))}
+        </div>
+        {links.size === 0 && attachments.length === 0 && (
+          <p className="text-sm text-muted-foreground">{labels.empty}</p>
+        )}
+        {links.size > 0 && (
+          <ul className="space-y-2">
+            {[...links].map((link) => (
+              <li key={link} className="rounded-xl bg-card p-3">
+                <a href={link} target="_blank" rel="noopener noreferrer"
+                  className="break-all text-sm text-turquoise underline" dir="ltr">{link}</a>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="space-y-3">
+          {attachments.map((message) => (
+            <ConversationBubble key={message.id} m={message} locale={locale} t={t} pushToast={pushToast} />
+          ))}
+        </div>
+      </section>
+    </Overlay>
   );
 }
 
