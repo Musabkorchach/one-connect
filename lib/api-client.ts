@@ -2245,9 +2245,9 @@ export async function saveInvoiceDraftState(
 }
 
 export async function requestPrivateData(
-  sessionToken: string, signal: AbortSignal, path: "/contacts" | "/profile",
+  sessionToken: string, signal: AbortSignal, path: "/contacts" | "/profile" | "/contact-requests" | `/contact-requests/${string}`,
   method: "GET" | "PUT" | "POST" = "GET", body?: Record<string, unknown>,
-): Promise<{ profile?: unknown; contacts?: unknown }> {
+): Promise<{ profile?: unknown; contacts?: unknown; requests?: unknown; state?: string }> {
   const response = await fetch(API_URL + "/api" + path, {
     method, signal, cache: "no-store",
     headers: { Authorization: "Bearer " + sessionToken, ...(body ? { "Content-Type": "application/json" } : {}) },

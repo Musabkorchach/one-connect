@@ -1,3 +1,4 @@
+import { ObjectId } from "mongodb";
 import { accountWrites, respondToBlockedWrite } from "./account-write-fence.js";
 import { migrationRequired } from "./pi-login.js";
 import { identityBindingsCollection, privateDataOwnerKey } from "./account-identity.js";
@@ -30,10 +31,15 @@ function profilePatch(blob) {
 export async function createPrivateData({ app, db, writeAccount, authenticateSession, normalizeMessagingUsername }) {
   const state = db.collection("account_private_state");
   const contacts = db.collection("account_private_contacts");
+  const requests = db.collection("account_contact_requests");
   const bindings = db.collection(identityBindingsCollection);
   await Promise.all([
     state.createIndex({ ownerAccountId: 1, key: 1 }, { unique: true }),
     contacts.createIndex({ ownerAccountId: 1, contactAccountId: 1 }, { unique: true }),
+    requests.createIndex({ pair: 1 }, { unique: true }),
+    requests.createIndex({ sender: 1, state: 1 }),
+    requests.createIndex({ participants: 1, state: 1 }),
+    requests.createIndex({ recipient: 1, state: 1, createdAt: 1 }),
   ]);
 
   async function checkActive(req, res) {
@@ -142,6 +148,90 @@ export async function createPrivateData({ app, db, writeAccount, authenticateSes
       $setOnInsert: { name: name?.trim() || username, addedAt: new Date() },
     }, { upsert: true });
     res.status(201).json({ success: true });
+  }));
+
+  async function resolvePeer(req) {
+    const username = normalizeMessagingUsername(req.params.username ?? req.body?.username);
+    if (!username) return null;
+    const matches = await bindings.find({ username, state: "active", accountId: { $type: "string" } })
+      .limit(2).toArray();
+    if (matches.length !== 1 || matches[0].accountId === req.user.accountId) return null;
+    return matches[0];
+  }
+
+  const requestPair = (a, b) => JSON.stringify([a, b].sort());
+  app.get("/api/contact-requests", ...route(async (req, res) => {
+    const pending = await requests.find({ recipient: req.user.accountId, state: "pending" })
+      .sort({ createdAt: 1 }).limit(50).toArray();
+    const senders = await bindings.find({
+      accountId: { $in: pending.map(({ sender }) => sender) }, state: "active",
+    }).toArray();
+    const usernames = new Map(senders.map(({ accountId, username }) => [accountId, username]));
+    if (await checkActive(req, res)) res.json({
+      requests: pending.filter(({ sender }) => usernames.has(sender)).map((item) => ({
+        id: item._id.toHexString(), username: usernames.get(item.sender), at: item.createdAt.getTime(),
+      })),
+      legacyHistory: migrationRequired,
+    });
+  }));
+
+  app.get("/api/contact-requests/peer/:username", ...route(async (req, res) => {
+    const peer = await resolvePeer(req);
+    if (!peer) return res.status(404).json({ error: "Active contact not found" });
+    const item = await requests.findOne({ pair: requestPair(req.user.accountId, peer.accountId) });
+    if (await checkActive(req, res)) res.json({
+      state: item?.state === "pending" && item.recipient === req.user.accountId ? "incoming" : item?.state ?? "available",
+      legacyHistory: migrationRequired,
+    });
+  }));
+
+  app.post("/api/contact-requests", ...route(async (req, res) => {
+    const peer = await resolvePeer(req);
+    if (!peer) return res.status(404).json({ error: "Active contact not found" });
+    const sender = req.user.accountId;
+    const recipient = peer.accountId;
+    const pair = requestPair(sender, recipient);
+    const state = await writeAccount([sender, recipient], async (session) => {
+      const current = await requests.findOne({ pair }, { session });
+      if (current) {
+        return current.state === "pending" && current.recipient === sender ? "incoming" : current.state;
+      }
+      const pending = await requests.countDocuments({ sender, state: "pending" }, { session, limit: 50 });
+      if (pending >= 50) return "limit";
+      await requests.insertOne({
+        pair, participants: [sender, recipient], sender, recipient, state: "pending", createdAt: new Date(),
+      }, { session });
+      return "pending";
+    });
+    if (state === "limit") return res.status(429).json({ error: "Too many pending contact requests" });
+    res.json({ state });
+  }));
+
+  app.post("/api/contact-requests/:id/respond", ...route(async (req, res) => {
+    const { id } = req.params;
+    const decision = req.body?.decision;
+    if (!/^[a-f0-9]{24}$/.test(id) || !["accepted", "declined"].includes(decision)) {
+      return res.status(400).json({ error: "Invalid request response" });
+    }
+    const lookup = { _id: new ObjectId(id), recipient: req.user.accountId };
+    const request = await requests.findOne(lookup);
+    if (!request) return res.status(404).json({ error: "Contact request not found" });
+    const state = await writeAccount(request.participants, async (session) => {
+      const item = await requests.findOne(lookup, { session });
+      if (!item || item.state !== "pending") return item?.state ?? null;
+      if (decision === "accepted") {
+        for (const [ownerAccountId, contactAccountId] of [[item.sender, item.recipient], [item.recipient, item.sender]]) {
+          const peer = await bindings.findOne({ accountId: contactAccountId }, { session, projection: { username: 1 } });
+          await contacts.updateOne({ ownerAccountId, contactAccountId },
+            { $setOnInsert: { name: peer.username, addedAt: new Date() } }, { upsert: true, session });
+        }
+      }
+      await requests.updateOne(lookup, { $set: { state: decision } }, { session });
+      return decision;
+    });
+    if (!state) return res.status(404).json({ error: "Contact request not found" });
+    if (state !== decision) return res.status(409).json({ error: "Contact request already answered" });
+    res.json({ state });
   }));
 
   async function readSpecialState(req, res, key) {
