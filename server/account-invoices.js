@@ -61,7 +61,7 @@ function canonicalInvoice(value) {
   return JSON.stringify(value);
 }
 
-function invoiceFingerprint(invoice) {
+export function invoiceFingerprint(invoice) {
   return hashText(canonicalInvoice(invoice));
 }
 
