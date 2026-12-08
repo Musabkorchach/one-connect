@@ -280,7 +280,7 @@ const accountCalls = bindAccounts ? await createAccountCalls({
 const privateData = bindAccounts ? await createPrivateData({
   app, db, writeAccount, authenticateSession, normalizeMessagingUsername,
 }) : null;
-if (privateData) registerAccountInvoices({ app, privateData, writeAccount });
+if (privateData) await registerAccountInvoices({ app, db, privateData, writeAccount });
 if (privateData && !production) {
   registerSubscriptionStatus({
     app, db, privateData, settings: subscriptionSettings(process.env), useFixtures: useSubscriptionFixtures,
