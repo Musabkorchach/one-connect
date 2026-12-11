@@ -1,4 +1,7 @@
-import { AccountChatError, createAccountChatSocket, requestAccountChat } from "@/lib/api-client";
+import {
+  AccountChatError, createAccountChatSocket, requestAccountChat,
+  fetchChatImage, fetchChatAttachment, uploadChatImage, uploadChatAttachment,
+} from "@/lib/api-client";
 import type { Message, MsgKind } from "@/lib/connect/data";
 
 export type ChatConnectionStatus = "connecting" | "connected" | "offline" | "deleting" | "inactive" | "migration";
@@ -168,10 +171,10 @@ export function startPrivateChat({ sessionToken, isCurrent, onList, onSelection,
     if (!conversationId || selection?.id === conversationId) selection?.refresh();
   }
 
-  function send(conversationId: string, message: {
+  function sendToConversation(conversationId: string, message: {
     messageId: string; kind: MsgKind; text: string; imageId?: string; attachmentId?: string;
   }) {
-    if (!isSelected(conversationId) || !socket.connected) return Promise.reject(new Error("Chat is offline."));
+    if (!current() || !socket.connected) return Promise.reject(new Error("Chat is offline."));
     if (pending.has(message.messageId)) return Promise.reject(new Error("Message is already sending."));
     return new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => settle("Delivery could not be confirmed. You can retry."), 10000);
@@ -184,6 +187,60 @@ export function startPrivateChat({ sessionToken, isCurrent, onList, onSelection,
       pending.set(message.messageId, { conversationId, settle });
       socket.emit("message:send", { ...message, conversationId });
     });
+  }
+
+  function send(conversationId: string, message: Parameters<typeof sendToConversation>[1]) {
+    if (!isSelected(conversationId)) return Promise.reject(new Error("Chat is offline."));
+    return sendToConversation(conversationId, message);
+  }
+
+  const forwardUploads = new Map<string, { imageId?: string; attachmentId?: string }>();
+
+  async function forwardTo(username: string, message: Message, messageId: string, signal: AbortSignal) {
+    if (signal.aborted || lifetime.signal.aborted) throw new Error("Forward canceled.");
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal.addEventListener("abort", abort);
+    lifetime.signal.addEventListener("abort", abort);
+    const activeSignal = controller.signal;
+    try {
+      if (!current() || !socket.connected) throw new Error("Chat is offline.");
+      const destination = conversationFrom(await requestAccountChat(sessionToken, activeSignal, { username }));
+      if (!destination.canSend) throw new Error("Recipient is unavailable.");
+      const { conversationId } = destination;
+      const { kind } = message;
+      const payload: Parameters<typeof sendToConversation>[1] = { messageId, kind, text: message.text };
+      const options = { accountConversation: true, signal: activeSignal };
+      const uploadKey = `${conversationId}:${message.id}:${messageId}`;
+      const previousUpload = forwardUploads.get(uploadKey);
+
+      if (previousUpload) {
+        Object.assign(payload, previousUpload);
+      } else if (kind === "image" && message.imageId) {
+        const blob = await fetchChatImage(message.imageId, sessionToken, activeSignal);
+        payload.imageId = (await uploadChatImage(conversationId,
+          new File([blob], message.fileName || "image", { type: blob.type }), sessionToken, options)).imageId;
+      } else if ((kind === "file" || kind === "video" || kind === "voice") && message.attachmentId) {
+        const blob = await fetchChatAttachment(message.attachmentId, kind, sessionToken, activeSignal);
+        payload.attachmentId = (await uploadChatAttachment(conversationId, kind,
+          new File([blob], message.fileName || kind, { type: blob.type }), sessionToken, options)).attachmentId;
+      }
+
+      if (!previousUpload && (payload.imageId || payload.attachmentId)) {
+        if (forwardUploads.size >= 10) {
+          const oldest = forwardUploads.keys().next().value;
+          if (oldest) forwardUploads.delete(oldest);
+        }
+        forwardUploads.set(uploadKey, payload.imageId ? { imageId: payload.imageId } : { attachmentId: payload.attachmentId });
+      }
+      if (activeSignal.aborted) throw new Error("Forward canceled.");
+      await sendToConversation(conversationId, payload);
+      forwardUploads.delete(uploadKey);
+      refresh();
+    } finally {
+      signal.removeEventListener("abort", abort);
+      lifetime.signal.removeEventListener("abort", abort);
+    }
   }
 
   function markRead(conversationId: string, messages: Message[]) {
@@ -229,5 +286,5 @@ export function startPrivateChat({ sessionToken, isCurrent, onList, onSelection,
   socket.connect();
   refreshList();
 
-  return { close, select, start, send, markRead, isSelected, refresh, signal: lifetime.signal };
+  return { close, select, start, send, forwardTo, markRead, isSelected, refresh, signal: lifetime.signal };
 }

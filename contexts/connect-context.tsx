@@ -40,6 +40,7 @@ import {
   deleteChatMessage,
   onMessageDeleted,
   requestPrivateData,
+  fetchChatImage, fetchChatAttachment, uploadChatImage, uploadChatAttachment,
 } from "@/lib/api-client";
 import {
   KEYS,
@@ -130,6 +131,7 @@ interface ConnectContextType {
     imageId?: string,
     attachmentId?: string
   ) => void | Promise<boolean>;
+  forwardChatMessage: (username: string, message: Message, id: string, signal: AbortSignal) => Promise<boolean>;
   markChatRead: (username: string, messageIds?: string[]) => void;
   deleteMessage: (username: string, messageId: string) => Promise<boolean>;
   // calls
@@ -1465,6 +1467,34 @@ return "added";
 
       commitChats(updated, true);
     }
+    return Promise.resolve(emitted);
+  };
+
+  const forwardChatMessage = async (username: string, message: Message, id: string, signal: AbortSignal) => {
+    if (production) {
+      const connection = accountChat.current;
+      if (!connection) return false;
+      await connection.forwardTo(username, message, id, signal);
+      return !signal.aborted;
+    }
+
+    const { kind } = message;
+    let imageId: string | undefined;
+    let attachmentId: string | undefined;
+    if (kind !== "text") {
+      if (!sessionToken) return false;
+      if (kind === "image" && message.imageId) {
+        const blob = await fetchChatImage(message.imageId, sessionToken, signal);
+        imageId = (await uploadChatImage(username,
+          new File([blob], message.fileName || "image", { type: blob.type }), sessionToken, { signal })).imageId;
+      } else if ((kind === "file" || kind === "video" || kind === "voice") && message.attachmentId) {
+        const blob = await fetchChatAttachment(message.attachmentId, kind, sessionToken, signal);
+        attachmentId = (await uploadChatAttachment(username, kind,
+          new File([blob], message.fileName || kind, { type: blob.type }), sessionToken, { signal })).attachmentId;
+      } else return false;
+    }
+    if (signal.aborted || (sessionToken && !isCurrentSession(sessionToken))) return false;
+    return (await sendMessage(username, kind, message.text, message.fileName, undefined, imageId, attachmentId)) !== false;
   };
 
     const deleteMessage = async (
@@ -1914,6 +1944,7 @@ return "added";
     ensureChat,
     totalUnread, openChat,
     sendMessage,
+    forwardChatMessage,
     markChatRead,
     deleteMessage,
     calls,

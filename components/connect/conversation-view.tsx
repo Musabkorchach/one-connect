@@ -13,7 +13,11 @@ import { usePiAuth } from "@/contexts/pi-auth-context";
 import { useEffect, useRef, useState } from "react";
 import { useConnect } from "@/contexts/connect-context";
 import { Avatar, Button, IconButton, TextInput, cx } from "./ui";
-import { Sheet, ConfirmDialog } from "./feedback";
+import { Sheet, ConfirmDialog, Overlay } from "./feedback";
+import { ChatShareForm, sharedEmailPattern, type ChatShareMode } from "./chat-share-form";
+import { getChatToolsCopy } from "@/lib/connect/chat-tools-copy";
+import { piCardUrl } from "@/lib/connect/pi-card";
+import { AppointmentProposal } from "./appointment-proposal";
 import { VoiceRecorder } from "./voice-recorder";
 import {
   IconBack,
@@ -63,7 +67,11 @@ export function ConversationView({
   const conv = getChat(username);
   const contact = contacts.find((c) => c.username === username);
   const [text, setText] = useState("");
+  const [sharedPeer, setSharedPeer] = useState<string | null>(null);
+  const [shareMode, setShareMode] = useState<ChatShareMode | null>(null);
+  const copy = getChatToolsCopy(lang);
   const [attachOpen, setAttachOpen] = useState(false);
+  const [appointmentOpen, setAppointmentOpen] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [typing, setTyping] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -316,12 +324,13 @@ const onVideo = (file?: File) => {
             <IconBack className="h-5 w-5" />
           </IconButton>
           <Avatar name={conv.name} color={conv.color} online={contact?.online} size={40} />
-          <div className="min-w-0 flex-1">
+          <button type="button" className="min-w-0 flex-1 text-start" aria-haspopup="dialog"
+            onClick={() => setSharedPeer(username)}>
             <p className="truncate font-semibold leading-tight">{conv.name}</p>
             <p className={cx("truncate text-xs", typing ? "text-gold animate-pulse" : contact?.online ? "text-success" : "text-muted-foreground")}>
               {typing ? "typing..." : contact?.online ? t.online : conv.username ? `@${conv.username}` : ""}
             </p>
-          </div>
+          </button>
           {!conv.readOnly && <><IconButton
             className="h-9 w-9 text-turquoise"
             onClick={() =>
@@ -345,6 +354,11 @@ const onVideo = (file?: File) => {
           </IconButton></>}
         </div>
       </header>
+
+      {sharedPeer === username && (
+        <SharedConversationContent peer={conv.name} messages={conv.messages} locale={lang}
+          t={t} onClose={() => setSharedPeer(null)} pushToast={pushToast} />
+      )}
 
       {/* messages */}
         <div
@@ -474,7 +488,30 @@ const onVideo = (file?: File) => {
       <span className="text-sm font-semibold">Video</span>
     </button>
   </div>
+  {!conv.readOnly && (
+    <button type="button" className="py-2 text-sm font-semibold text-primary"
+      onClick={() => { setAttachOpen(false); setAppointmentOpen(true); }}>
+      {copy.appointment}
+    </button>
+  )}
+  {!conv.readOnly && (["contact", "email"] as const).map((mode) => (
+    <button key={mode} type="button" className="ms-4 py-2 text-sm font-semibold text-primary"
+      onClick={() => { setAttachOpen(false); setShareMode(mode); }}>
+      {mode === "contact" ? copy.shareContact : copy.shareEmail}
+    </button>
+  ))}
 </Sheet>
+{shareMode && !conv.readOnly && (
+  <ChatShareForm key={username} mode={shareMode} locale={lang} contacts={contacts}
+    onClose={() => setShareMode(null)} onSend={async (value) => {
+      const content = shareMode === "email" ? value : piCardUrl(value);
+      return Boolean(content) && (await sendMessage(username, "text", content!)) !== false;
+    }} />
+)}
+{appointmentOpen && !conv.readOnly && (
+  <AppointmentProposal key={username} locale={lang} onClose={() => setAppointmentOpen(false)}
+    onSend={async (proposal) => (await sendMessage(username, "text", proposal)) !== false} />
+)}
 <Sheet
   open={voiceOpen}
   onClose={() => {
@@ -501,6 +538,74 @@ const onVideo = (file?: File) => {
   );
 }
 
+export function SharedConversationContent({ peer, messages, locale, t, onClose, pushToast }: {
+  peer: string;
+  messages: Message[];
+  locale: string;
+  t: ReturnType<typeof useConnect>["t"];
+  onClose: () => void;
+  pushToast: (message: string) => void;
+}) {
+  const [section, setSection] = useState<"media" | "links" | "files">("media");
+  const labels = getChatToolsCopy(locale);
+  const newestFirst = [...messages].sort((a, b) => b.at - a.at);
+  const links = new Set<string>();
+  if (section === "links") {
+    for (const message of newestFirst) {
+      if (message.kind !== "text") continue;
+      for (const candidate of message.text.match(/https?:\/\/[^\s<>"']+/giu) ?? []) {
+        let url: URL;
+        try {
+          url = new URL(candidate.replace(/[.,!?;،؛؟)\]}]+$/u, ""));
+        } catch {
+          continue;
+        }
+        if (!url.username && !url.password) links.add(url.href);
+      }
+    }
+  }
+  const attachments = section === "links" ? [] : newestFirst.filter((message) =>
+    section === "files" ? message.kind === "file" && message.attachmentId
+      : message.kind === "image" ? message.imageId
+        : (message.kind === "video" || message.kind === "voice") && message.attachmentId
+  );
+
+  return (
+    <Overlay open title={peer} onClose={onClose}>
+      <section role="dialog" aria-modal="true" aria-label={peer} className="space-y-4 p-3">
+        <div className="flex flex-wrap gap-2">
+          {(["media", "links", "files"] as const).map((item) => (
+            <button type="button" key={item} aria-pressed={section === item}
+              onClick={() => setSection(item)}
+              className={cx("rounded-full px-4 py-2 text-sm font-medium",
+                section === item ? "bg-primary text-primary-foreground" : "bg-card")}>
+              {labels[item]}
+            </button>
+          ))}
+        </div>
+        {links.size === 0 && attachments.length === 0 && (
+          <p className="text-sm text-muted-foreground">{labels.empty}</p>
+        )}
+        {links.size > 0 && (
+          <ul className="space-y-2">
+            {[...links].map((link) => (
+              <li key={link} className="rounded-xl bg-card p-3">
+                <a href={link} target="_blank" rel="noopener noreferrer"
+                  className="break-all text-sm text-turquoise underline" dir="ltr">{link}</a>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="space-y-3">
+          {attachments.map((message) => (
+            <ConversationBubble key={message.id} m={message} locale={locale} t={t} pushToast={pushToast} />
+          ))}
+        </div>
+      </section>
+    </Overlay>
+  );
+}
+
 function MessageList({
   username,
   messages,
@@ -512,13 +617,16 @@ function MessageList({
   locale: string;
   t: ReturnType<typeof useConnect>["t"];
 }) {
-  const { deleteMessage, pushToast } = useConnect();
+  const { deleteMessage, pushToast, contacts, forwardChatMessage } = useConnect();
+  const copy = getChatToolsCopy(locale);
+  const [forwarding, setForwarding] = useState<Message | null>(null);
   const [selected, setSelected] = useState<Message | null>(null);
   const [deleting, setDeleting] = useState(false);
   const deletingRef = useRef(false);
 
   useEffect(() => {
     setSelected(null);
+    setForwarding(null);
   }, [username]);
 
   const confirmDelete = async () => {
@@ -573,6 +681,10 @@ function MessageList({
                   m.fromMe ? "justify-end" : "justify-start",
                 )}
               >
+                {canForwardMessage(m) && (
+                  <button type="button" className="px-2 text-xs text-muted-foreground"
+                    onClick={() => setForwarding(m)}>{copy.forward}</button>
+                )}
                 <button
                   type="button"
                   disabled={deleting}
@@ -587,6 +699,17 @@ function MessageList({
           ))}
         </div>
       ))}
+
+      {forwarding && (
+        <ChatShareForm key={username} mode="forward" locale={locale}
+          contacts={contacts.filter((contact) => contact.username.toLowerCase() !== username.toLowerCase())}
+          onClose={() => setForwarding(null)} onSend={async (recipient, id, signal) => {
+            if (recipient.toLowerCase() === username.toLowerCase()) return false;
+            const sent = await forwardChatMessage(recipient, forwarding, id, signal);
+            if (sent) pushToast(copy.forwarded, "success");
+            return sent;
+          }} />
+      )}
 
       <ConfirmDialog
         open={selected !== null}
@@ -872,6 +995,20 @@ function ChatAttachment({
   );
 }
 
+export function canForwardMessage(message: Message) {
+  return message.kind === "text" ? Boolean(message.text.trim())
+    : message.kind === "image" ? Boolean(message.imageId) : Boolean(message.attachmentId);
+}
+
+function sharedMessageLink(text: string) {
+  if (sharedEmailPattern.test(text)) {
+    return { href: `mailto:${encodeURIComponent(text).replace(/%40/g, "@")}`, label: text };
+  }
+  const match = /[?]pi-card=([a-z0-9._-]{1,32})$/i.exec(text);
+  if (match && piCardUrl(match[1]) === text) return { href: text, label: `@${match[1]}` };
+  return null;
+}
+
 export function ConversationBubble({
   m,
   locale,
@@ -884,6 +1021,7 @@ export function ConversationBubble({
   pushToast: (message: string) => void;
 }) {
   const mine = m.fromMe;
+  const link = m.kind === "text" ? sharedMessageLink(m.text) : null;
 
   if (m.kind === "image") {
     return (
@@ -963,7 +1101,14 @@ export function ConversationBubble({
           mine ? "bg-primary text-primary-foreground rounded-br-md" : "bg-card text-foreground rounded-bl-md",
         )}
       >
-        <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{m.text}</p>
+        {link ? (
+          <a className="break-all text-sm underline" href={link.href} dir="ltr">{link.label}</a>
+        ) : (
+          <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
+            {m.text.replace(/^Appointment proposal(?:\s*·\s*|\s*)(?=\d{4}-\d{2}-\d{2} )/,
+              `${getChatToolsCopy(locale).proposal} · `)}
+          </p>
+        )}
         <TimeRow m={m} locale={locale} mine={mine} />
       </div>
     </div>

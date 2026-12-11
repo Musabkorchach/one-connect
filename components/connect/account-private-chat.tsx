@@ -6,10 +6,14 @@ import {
   startPrivateChat, type ChatConnectionStatus, type PrivateConversation, type PrivateHistory,
 } from "@/lib/account-private-chat";
 import { deleteChatMessage, uploadChatAttachment, uploadChatImage } from "@/lib/api-client";
-import type { MsgKind } from "@/lib/connect/data";
+import type { Message, MsgKind } from "@/lib/connect/data";
 import { getDict } from "@/lib/connect/i18n";
-import { ConversationBubble } from "./conversation-view";
+import { canForwardMessage, ConversationBubble, SharedConversationContent } from "./conversation-view";
 import { ConfirmDialog, Sheet } from "./feedback";
+import { ChatShareForm, type ChatShareMode } from "./chat-share-form";
+import { getChatToolsCopy } from "@/lib/connect/chat-tools-copy";
+import { piCardUrl } from "@/lib/connect/pi-card";
+import { AppointmentProposal } from "./appointment-proposal";
 import { VoiceRecorder } from "./voice-recorder";
 import type { StartPeerCall } from "./account-peer-calls";
 
@@ -137,6 +141,9 @@ export function PrivateConversationView({ history, chat, online, sessionToken, u
 }) {
   const conversationId = history.conversationId;
   const canSend = history.canSend && history.peer.state === "active";
+  const [forwarding, setForwarding] = useState<Message | null>(null);
+  const copy = getChatToolsCopy("en");
+  const [sharedOpen, setSharedOpen] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const deleting = useRef(false);
   const t = getDict("en");
@@ -163,17 +170,37 @@ export function PrivateConversationView({ history, chat, online, sessionToken, u
 
   return (
     <section className="space-y-3" aria-label={history.peer.label}>
-      <h2 className="text-lg font-semibold">{history.peer.label}</h2>
+      <h2 className="text-lg font-semibold">
+        <button type="button" aria-haspopup="dialog" onClick={() => setSharedOpen(true)}>
+          {history.peer.label}
+        </button>
+      </h2>
+      {sharedOpen && (
+        <SharedConversationContent peer={history.peer.label} messages={history.messages} locale="en"
+          t={t} onClose={() => setSharedOpen(false)} pushToast={onError} />
+      )}
       {!canSend && <p role="status">Read-only conversation</p>}
       <ul className="space-y-2">
         {history.messages.map((message) => (
           <li key={message.id}>
             <ConversationBubble m={message} locale="en" t={t} pushToast={onError} />
+            {online && canForwardMessage(message) && (
+              <button type="button" className="me-3 text-sm underline"
+                onClick={() => setForwarding(message)}>{copy.forward}</button>
+            )}
             {canSend && <button className="text-sm underline" type="button"
               onClick={() => setDeleteId(message.id)}>Delete for me</button>}
           </li>
         ))}
       </ul>
+      {forwarding && (
+        <ChatShareForm mode="forward" locale="en" contacts={[]} onClose={() => setForwarding(null)}
+          onSend={async (recipient, id, signal) => {
+            if ([username, history.peer.username].some((peer) => peer?.toLowerCase() === recipient.toLowerCase())) return false;
+            await chat.forwardTo(recipient, forwarding, id, signal);
+            return !signal.aborted;
+          }} />
+      )}
       {canSend && (
         <>
           <PrivateComposer conversationId={conversationId} chat={chat} online={online} sessionToken={sessionToken} onError={onError} />
@@ -191,6 +218,9 @@ function PrivateComposer({ conversationId, chat, online, sessionToken, onError }
 }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const copy = getChatToolsCopy("en");
+  const [shareMode, setShareMode] = useState<ChatShareMode | null>(null);
+  const [appointmentOpen, setAppointmentOpen] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const requests = useRef<AbortController | null>(null);
   const sending = useRef(false);
@@ -270,7 +300,24 @@ function PrivateComposer({ conversationId, chat, online, sessionToken, onError }
             </label>
           ))}
         <button type="button" className="underline" disabled={!online || busy} onClick={() => setVoiceOpen(true)}>Voice message</button>
+        <button type="button" className="underline" disabled={!online || busy}
+          onClick={() => setAppointmentOpen(true)}>{copy.appointment}</button>
+        {(["contact", "email"] as const).map((mode) => (
+          <button key={mode} type="button" className="underline" disabled={!online || busy}
+            onClick={() => setShareMode(mode)}>{mode === "contact" ? copy.shareContact : copy.shareEmail}</button>
+        ))}
       </div>
+      {shareMode && (
+        <ChatShareForm mode={shareMode} locale="en" contacts={[]} onClose={() => setShareMode(null)}
+          onSend={async (value) => {
+            const content = shareMode === "email" ? value : piCardUrl(value);
+            return content ? send("text", content) : false;
+          }} />
+      )}
+      {appointmentOpen && (
+        <AppointmentProposal onClose={() => setAppointmentOpen(false)}
+          onSend={(proposal) => send("text", proposal)} />
+      )}
       <Sheet open={voiceOpen} title="Voice message" onClose={() => { if (!busy) setVoiceOpen(false); }}>
         <VoiceRecorder disabled={!online || busy} onSend={async (file) => {
           const sent = await send("voice", "", file);
