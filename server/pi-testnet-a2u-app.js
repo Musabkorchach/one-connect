@@ -5,7 +5,7 @@ import { registerA2uConsent } from "./pi-testnet-a2u-consent.js";
 import { registerA2uRegistration } from "./pi-testnet-a2u-registration.js";
 import { registrationEndpoint } from "../lib/pi-testnet-a2u-consent.mjs";
 
-export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizonFetch = fetch }) {
+export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizonFetch = fetch, now = Date.now }) {
   const app = express();
   const sessions = new Map();
   const parseJson = express.json({ limit: "4kb" });
@@ -29,7 +29,7 @@ export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizon
   });
   app.use(cors({
     origin: settings.origin,
-    methods: ["POST"],
+    methods: settings.registrationEnabled ? ["GET", "POST"] : ["POST"],
     allowedHeaders: ["Content-Type", "Authorization"],
   }));
 
@@ -47,7 +47,7 @@ export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizon
       const { uid } = await response.json();
       if (typeof uid !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) return res.sendStatus(401);
       const sessionToken = randomBytes(32).toString("hex");
-      sessions.set(sessionToken, uid);
+      sessions.set(sessionToken, { uid, expiresAt: now() + 60000 });
       setTimeout(() => sessions.delete(sessionToken), 60000).unref();
       res.json({ sessionToken });
     } catch {
@@ -59,10 +59,11 @@ export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizon
     const authorization = req.get("Authorization");
     if (!authorization?.startsWith("Bearer ")) return res.sendStatus(401);
     const token = authorization.slice(7);
-    const verifiedPiUid = sessions.get(token);
-    if (!verifiedPiUid) return res.sendStatus(401);
+    const session = sessions.get(token);
+    if (!session) return res.sendStatus(401);
     sessions.delete(token);
-    req.user = { verifiedPiUid };
+    if (session.expiresAt <= now()) return res.sendStatus(401);
+    req.user = { verifiedPiUid: session.uid };
     next();
   }
 

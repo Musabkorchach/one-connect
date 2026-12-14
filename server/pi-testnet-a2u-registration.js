@@ -60,6 +60,29 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
     });
   }
 
+  app.get(registrationEndpoint + "/diagnostics", authenticateSession, async (req, res) => {
+    if (Object.keys(req.query).length) return res.sendStatus(400);
+    try {
+      const row = await readConsent(consentFilter(req.user.verifiedPiUid));
+      const evidence = row?.piScopeEvidence;
+      const validEvidence = evidence?.source === "pi_platform_me" && evidence.observedAt instanceof Date;
+      const paymentsGranted = validEvidence && evidence.payments === "granted";
+      const walletScopeGranted = validEvidence && evidence.walletAddress === "granted";
+      const walletLinked = isWallet(row?.[walletField]);
+      return res.json({
+        consent: row ? "CONSENT_SAVED" : "NOT_REGISTERED",
+        payments: paymentsGranted ? "PAYMENTS_GRANTED" : "PAYMENTS_NOT_VERIFIED",
+        walletAddressPermission: walletScopeGranted ? "GRANTED" : "NOT_VERIFIED",
+        wallet: walletLinked ? "WALLET_ADDRESS_VERIFIED" : "WALLET_ADDRESS_UNAVAILABLE",
+        registration: row && paymentsGranted && walletLinked ? "REGISTRATION_COMPLETE" :
+          row ? "REGISTRATION_INCOMPLETE" : "NOT_REGISTERED",
+        handoffAvailable: Boolean(row && settings.handoffKey),
+      });
+    } catch {
+      return res.status(503).json({ registration: "VERIFICATION_ERROR" });
+    }
+  });
+
   app.post(registrationEndpoint + "/status", authenticateSession, async (req, res) => {
     try {
       const row = await readConsent(consentFilter(req.user.verifiedPiUid));
