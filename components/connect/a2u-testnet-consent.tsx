@@ -119,7 +119,8 @@ function A2uRegistration({ apiOrigin, language }: { apiOrigin: string; language:
       const sdkWalletPresence: SdkWalletPresence =
         user && "wallet_address" in user && typeof user.wallet_address === "string" && user.wallet_address.length > 0
           ? "present" : "missing";
-      setState((await registrationRequest(apiOrigin, "/complete", session, undefined,
+      const completionSession = await registrationSession(apiOrigin);
+      setState((await registrationRequest(apiOrigin, "/complete", completionSession, undefined,
         { accessToken, sdkWalletPresence })).state);
     } catch {
       setState("unavailable");

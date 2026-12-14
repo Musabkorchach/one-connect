@@ -101,6 +101,10 @@ test("completion reuses consent, verifies the same Pi identity and persists one 
   await expected(await status("outsider"), 403, "consent_missing");
   await expected(await complete("outsider", "outsider"), 403, "consent_missing");
   await expected(await status("first"), 200, "wallet_required");
+  const consumedSession = await session("first");
+  await expected(await post(registrationEndpoint + "/status", {}, consumedSession), 200, "wallet_required");
+  assert.equal((await post(registrationEndpoint + "/complete",
+    { accessToken: "first-wallet" }, consumedSession)).status, 401);
   await expected(await complete("first", "rejected"), 403, "identity_mismatch");
   await expected(await complete("first", "second-wallet"), 403, "identity_mismatch");
   await expected(await complete("first", "first"), 422, "wallet_unverified");
