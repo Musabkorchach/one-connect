@@ -9,7 +9,12 @@ const requestOptions = () => ({ redirect: "error", signal: AbortSignal.timeout(8
 const diagnosticFields = ["uid", "credentials", "credentials.scopes", "wallet_address", "walletAddress",
   "user.wallet_address", "user.walletAddress", "wallet.address"];
 
-function logWalletResponse(status, response) {
+function grantedScopes(response) {
+  const scopes = response?.credentials?.scopes;
+  return Array.isArray(scopes) && scopes.every(scope => typeof scope === "string") ? scopes : null;
+}
+
+function logWalletResponse(status, response, sdkWalletPresence, providerCode) {
   const fields = diagnosticFields.filter(path => {
     let node = response;
     for (const key of path.split(".")) {
@@ -18,11 +23,17 @@ function logWalletResponse(status, response) {
     }
     return true;
   });
-  const scopes = response?.credentials?.scopes;
-  const walletScope = Array.isArray(scopes) && scopes.every(scope => typeof scope === "string")
-    ? (scopes.includes("wallet_address") ? "granted" : "missing")
-    : "unreadable";
-  console.info("A2U registration Pi wallet response", JSON.stringify({ status, fields, walletScope }));
+  const scopes = grantedScopes(response);
+  const scopeStatus = scope => !scopes ? "unreadable" : scopes.includes(scope) ? "granted" : "missing";
+  console.info("A2U registration Pi wallet response", JSON.stringify({
+    status, fields, walletScope: scopeStatus("wallet_address"), paymentsScope: scopeStatus("payments"),
+    usernameScope: scopeStatus("username"), ...(providerCode && { providerCode }),
+    ...(sdkWalletPresence && {
+      sdkWalletPresence,
+      serverWalletStatus: !response ? "unreadable" : isWallet(response.wallet_address) ? "valid_address_present" :
+        Object.hasOwn(response, "wallet_address") ? "invalid" : "missing",
+    }),
+  }));
 }
 
 const handoffDurationMs = 5 * 60 * 1000;
@@ -109,6 +120,8 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
   app.post(registrationEndpoint + "/complete", authenticateSession, parseBody, async (req, res) => {
     const uid = req.user.verifiedPiUid;
     const token = req.body?.accessToken;
+    const sdkWalletPresence = ["present", "missing"].includes(req.body?.sdkWalletPresence)
+      ? req.body.sdkWalletPresence : undefined;
     if (typeof token !== "string" || !/^[!-~]{1,3900}$/.test(token)) return res.sendStatus(400);
 
     try {
@@ -120,7 +133,10 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
         ...requestOptions(), headers: { Authorization: "Bearer " + token },
       });
       if (!identity.ok) {
-        logWalletResponse(identity.status, null);
+        const reply = typeof identity.json === "function" ? await identity.json().catch(() => null) : null;
+        const missingScope = [reply?.error, reply?.error?.code, reply?.code, reply?.error_code].includes("missing_scope");
+        logWalletResponse(identity.status, null, sdkWalletPresence, missingScope ? "missing_scope" : undefined);
+        if (missingScope) return res.status(403).json({ state: "missing_scope" });
         if (identity.status === 401 || identity.status === 403) {
           return res.status(403).json({ state: "identity_mismatch" });
         }
@@ -130,20 +146,28 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
       try {
         me = await identity.json();
       } catch {
-        logWalletResponse(identity.status, null);
+        logWalletResponse(identity.status, null, sdkWalletPresence);
         return res.status(503).json({ state: "unavailable" });
       }
       if (me?.uid !== uid) {
-        logWalletResponse(identity.status, me);
+        logWalletResponse(identity.status, me, sdkWalletPresence);
         return res.status(403).json({ state: "identity_mismatch" });
       }
       if (isWallet(row[walletField])) return res.json({ state: "registered" });
 
       const wallet = me.wallet_address;
+      const scopes = grantedScopes(me);
+      const rejectedScope = !scopes ? "scopes_unverified" : !scopes.includes("payments") ? "payments_scope_missing" :
+        !scopes.includes("wallet_address") ? "wallet_scope_missing" : null;
+      if (rejectedScope) {
+        logWalletResponse(identity.status, me, sdkWalletPresence);
+        return res.status(422).json({ state: rejectedScope });
+      }
       if (!isWallet(wallet)) {
-        logWalletResponse(identity.status, me);
+        logWalletResponse(identity.status, me, sdkWalletPresence);
         return res.status(422).json({ state: "wallet_unverified" });
       }
+      if (sdkWalletPresence) logWalletResponse(identity.status, me, sdkWalletPresence);
       const account = await horizonFetch("https://api.testnet.minepi.com/accounts/" + wallet, requestOptions());
       if (account.status === 404) return res.status(422).json({ state: "wallet_not_on_testnet" });
       if (!account.ok || (await account.json())?.account_id !== wallet) {

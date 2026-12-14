@@ -18,6 +18,10 @@ const registrationCopy = {
     consent_missing: "لم يجد الخادم موافقة محفوظة لهذا الحساب في الحملة",
     identity_mismatch: "حساب Pi الذي فوّض قراءة المحفظة لا يطابق جلسة التسجيل",
     wallet_authorization_missing: "لم يُرجع Pi رمز تفويض المحفظة",
+    payments_scope_missing: "لم يمنح Pi صلاحية المدفوعات",
+    wallet_scope_missing: "لم يمنح Pi صلاحية قراءة عنوان المحفظة",
+    scopes_unverified: "تعذّر التحقق من الصلاحيات الممنوحة",
+    missing_scope: "رفض Pi التفويض بسبب صلاحية ناقصة",
     wallet_unverified: "لم يُرجع Pi عنوان محفظة موثّقًا لهذه الجلسة",
     wallet_not_on_testnet: "لم يُعثر على المحفظة على Testnet",
     wallet_in_use: "هذه المحفظة مرتبطة بتسجيل آخر في الحملة",
@@ -28,6 +32,10 @@ const registrationCopy = {
     consent_missing: "No saved campaign consent was found for this account",
     identity_mismatch: "The Pi wallet authorization does not match the registration session",
     wallet_authorization_missing: "Pi returned no wallet authorization token",
+    payments_scope_missing: "Pi did not grant payments permission",
+    wallet_scope_missing: "Pi did not grant wallet address permission",
+    scopes_unverified: "Granted Pi permissions could not be verified",
+    missing_scope: "Pi rejected authorization because a permission is missing",
     wallet_unverified: "Pi returned no verified wallet address for this session",
     wallet_not_on_testnet: "The wallet was not found on Testnet",
     wallet_in_use: "This wallet is linked to another registration in this campaign",
@@ -36,6 +44,7 @@ const registrationCopy = {
 } as const;
 
 type RegistrationState = keyof typeof registrationCopy.en | "wallet_required";
+type SdkWalletPresence = "present" | "missing";
 
 async function registrationSession(apiOrigin: string, signal?: AbortSignal) {
   const { accessToken } = await Pi.authenticate([], () => {});
@@ -51,17 +60,21 @@ async function registrationSession(apiOrigin: string, signal?: AbortSignal) {
 }
 
 async function registrationRequest(apiOrigin: string, path: "/status" | "/complete", sessionToken: string,
-  signal?: AbortSignal, accessToken?: string): Promise<{ state: RegistrationState; handoffAvailable?: boolean }> {
+  signal?: AbortSignal, authorization?: { accessToken: string; sdkWalletPresence: SdkWalletPresence }):
+  Promise<{ state: RegistrationState; handoffAvailable?: boolean }> {
   const response = await fetch(apiOrigin + registrationEndpoint + path, {
     method: "POST", headers: { Authorization: "Bearer " + sessionToken, "Content-Type": "application/json" },
-    body: accessToken ? JSON.stringify({ accessToken }) : undefined,
+    body: authorization ? JSON.stringify(authorization) : undefined,
     redirect: "error", cache: "no-store", signal,
   });
   const result = await response.json().catch(() => null);
   const state: unknown = result?.state;
   if (state === "wallet_required" || state === "registered" || state === "consent_missing" ||
       state === "identity_mismatch" || state === "wallet_unverified" || state === "wallet_not_on_testnet" ||
-      state === "wallet_in_use") return { state, handoffAvailable: result.handoffAvailable === true };
+      state === "wallet_in_use" || state === "payments_scope_missing" || state === "wallet_scope_missing" ||
+      state === "scopes_unverified" || state === "missing_scope") {
+    return { state, handoffAvailable: result.handoffAvailable === true };
+  }
   return { state: "unavailable" };
 }
 
@@ -71,6 +84,7 @@ function A2uRegistration({ apiOrigin, language }: { apiOrigin: string; language:
   const [busy, setBusy] = useState(false);
   const [handoffAvailable, setHandoffAvailable] = useState(false);
   const [handoffCode, setHandoffCode] = useState<string>();
+  const [incompletePaymentFound, setIncompletePaymentFound] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -92,13 +106,21 @@ function A2uRegistration({ apiOrigin, language }: { apiOrigin: string; language:
 
   async function complete() {
     setBusy(true);
+    setIncompletePaymentFound(false);
+    const onIncompletePaymentFound = () => setIncompletePaymentFound(true);
     try {
-      const { state } = await registrationRequest(apiOrigin, "/status", await registrationSession(apiOrigin));
-      if (state !== "wallet_required") return setState(state);
-      const { accessToken } = await Pi.authenticate(["wallet_address"], () => {});
-      if (!accessToken) return setState("wallet_authorization_missing");
       const session = await registrationSession(apiOrigin);
-      setState((await registrationRequest(apiOrigin, "/complete", session, undefined, accessToken)).state);
+      const { state } = await registrationRequest(apiOrigin, "/status", session);
+      if (state !== "wallet_required") return setState(state);
+      const { accessToken, user } = await Pi.authenticate(
+        ["username", "payments", "wallet_address"], onIncompletePaymentFound,
+      );
+      if (!accessToken) return setState("wallet_authorization_missing");
+      const sdkWalletPresence: SdkWalletPresence =
+        user && "wallet_address" in user && typeof user.wallet_address === "string" && user.wallet_address.length > 0
+          ? "present" : "missing";
+      setState((await registrationRequest(apiOrigin, "/complete", session, undefined,
+        { accessToken, sdkWalletPresence })).state);
     } catch {
       setState("unavailable");
     } finally {
@@ -133,6 +155,9 @@ function A2uRegistration({ apiOrigin, language }: { apiOrigin: string; language:
   return (
     <section className="mt-4 px-4" aria-label={labels.action}>
       {state !== "wallet_required" && <p role="status">{labels[state]}</p>}
+      {incompletePaymentFound && <p role="status">
+        {language === "ar" ? "أبلغ Pi عن دفعة غير مكتملة." : "Pi reported an incomplete payment."}
+      </p>}
       {state !== "checking" && state !== "registered" && state !== "consent_missing" && (
         <Button type="button" variant="outline" disabled={busy} onClick={() => void complete()}>
           {labels.action}

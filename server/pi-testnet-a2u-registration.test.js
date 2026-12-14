@@ -14,15 +14,17 @@ test("completion reuses consent, verifies the same Pi identity and persists one 
   const missingAccount = Keypair.random().publicKey();
   const consent = (uid) => ({ _id: { campaign: registrationCampaign, uid }, appId: consentAppId });
   const rows = new Map(["first", "second", "third", "fourth", "fifth", "sixth"].map(uid => [uid, consent(uid)]));
+  const credentials = { scopes: ["username", "payments", "wallet_address"] };
   const identities = {
-    first: { uid: "first", credentials: { scopes: ["wallet_address"], token: "never-log" },
+    first: { uid: "first", credentials: { ...credentials, token: "never-log" },
       user: { wallet_address: "fixture-value" } },
     second: { uid: "second" }, outsider: { uid: "outsider", wallet_address: address },
-    "first-wallet": { uid: "first", wallet_address: address },
-    "without-wallet-scope": { uid: "first", credentials: { scopes: ["username"] } },
+    "first-wallet": { uid: "first", wallet_address: address, credentials },
+    "without-payments-scope": { uid: "first", wallet_address: address, credentials: { scopes: ["username", "wallet_address"] } },
+    "without-wallet-scope": { uid: "first", credentials: { scopes: ["username", "payments"] } },
     "invalid-scope-list": { uid: "first", credentials: { scopes: null } },
-    "second-wallet": { uid: "second", wallet_address: address },
-    "missing-wallet": { uid: "first", wallet_address: missingAccount },
+    "second-wallet": { uid: "second", wallet_address: address, credentials },
+    "missing-wallet": { uid: "first", wallet_address: missingAccount, credentials },
   };
   let writes = 0;
   let indexCreated = false;
@@ -59,6 +61,9 @@ test("completion reuses consent, verifies the same Pi identity and persists one 
     } },
     async verifyFetch(url, options) {
       assert.equal(url, "https://api.minepi.com/v2/me");
+      if (options.headers.Authorization === "Bearer scope-rejected") {
+        return Response.json({ error: "missing_scope", error_message: "never-log" }, { status: 401 });
+      }
       const identity = identities[options.headers.Authorization.slice(7)];
       return identity ? Response.json(identity) : new Response(null, { status: 401 });
     },
@@ -84,8 +89,8 @@ test("completion reuses consent, verifies the same Pi identity and persists one 
     return (await response.json()).sessionToken;
   };
   const status = async uid => post(registrationEndpoint + "/status", {}, await session(uid));
-  const complete = async (uid, accessToken) => post(registrationEndpoint + "/complete",
-    { accessToken, wallet_address: missingAccount }, await session(uid));
+  const complete = async (uid, accessToken, sdkWalletPresence) => post(registrationEndpoint + "/complete",
+    { accessToken, wallet_address: missingAccount, sdkWalletPresence }, await session(uid));
   const expected = async (response, code, state) => {
     assert.equal(response.status, code);
     assert.deepEqual(await response.json(), { state });
@@ -99,26 +104,40 @@ test("completion reuses consent, verifies the same Pi identity and persists one 
   await expected(await complete("first", "rejected"), 403, "identity_mismatch");
   await expected(await complete("first", "second-wallet"), 403, "identity_mismatch");
   await expected(await complete("first", "first"), 422, "wallet_unverified");
-  await expected(await complete("first", "without-wallet-scope"), 422, "wallet_unverified");
-  await expected(await complete("first", "invalid-scope-list"), 422, "wallet_unverified");
-  assert.deepEqual(diagnostic.mock.calls.map(call => call.arguments), [
-    ["A2U registration Pi wallet response", JSON.stringify({ status: 401, fields: [], walletScope: "unreadable" })],
-    ["A2U registration Pi wallet response",
-      JSON.stringify({ status: 200, fields: ["uid", "wallet_address"], walletScope: "unreadable" })],
-    ["A2U registration Pi wallet response",
-      JSON.stringify({ status: 200, fields: ["uid", "credentials", "credentials.scopes", "user.wallet_address"],
-        walletScope: "granted" })],
-    ["A2U registration Pi wallet response",
-      JSON.stringify({ status: 200, fields: ["uid", "credentials", "credentials.scopes"], walletScope: "missing" })],
-    ["A2U registration Pi wallet response",
-      JSON.stringify({ status: 200, fields: ["uid", "credentials", "credentials.scopes"], walletScope: "unreadable" })],
+  await expected(await complete("first", "without-payments-scope"), 422, "payments_scope_missing");
+  await expected(await complete("first", "without-wallet-scope"), 422, "wallet_scope_missing");
+  await expected(await complete("first", "invalid-scope-list"), 422, "scopes_unverified");
+  await expected(await complete("first", "scope-rejected"), 403, "missing_scope");
+  const reports = diagnostic.mock.calls.map(call => JSON.parse(call.arguments[1]));
+  assert.deepEqual(reports.map(({ status, walletScope, paymentsScope, usernameScope }) =>
+    [status, walletScope, paymentsScope, usernameScope]), [
+    [401, "unreadable", "unreadable", "unreadable"],
+    [200, "granted", "granted", "granted"],
+    [200, "granted", "granted", "granted"],
+    [200, "granted", "missing", "granted"],
+    [200, "missing", "granted", "granted"],
+    [200, "unreadable", "unreadable", "unreadable"],
+    [401, "unreadable", "unreadable", "unreadable"],
   ]);
+  assert.equal(reports.at(-1).providerCode, "missing_scope");
+  assert.ok(!JSON.stringify(reports).includes("never-log"));
   await expected(await complete("first", "missing-wallet"), 422, "wallet_not_on_testnet");
+  for (const sdk of ["present", "missing", address]) {
+    await expected(await complete("first", "first", sdk), 422, "wallet_unverified");
+    const logged = diagnostic.mock.calls.at(-1).arguments[1];
+    const parsed = JSON.parse(logged);
+    assert.equal(parsed.sdkWalletPresence, sdk === address ? undefined : sdk);
+    assert.equal(parsed.serverWalletStatus, sdk === address ? undefined : "missing");
+    assert.ok(!logged.includes(address) && !logged.includes("never-log"));
+  }
   assert.equal(writes, 0);
 
-  for (const response of await Promise.all([complete("first", "first-wallet"), complete("first", "first-wallet")])) {
+  for (const response of await Promise.all([complete("first", "first-wallet", "missing"), complete("first", "first-wallet", "missing")])) {
     await expected(response, 200, "registered");
   }
+  const successDiagnostic = JSON.parse(diagnostic.mock.calls.at(-1).arguments[1]);
+  assert.equal(successDiagnostic.sdkWalletPresence, "missing");
+  assert.equal(successDiagnostic.serverWalletStatus, "valid_address_present");
   await expected(await status("first"), 200, "registered");
   await expected(await complete("second", "second-wallet"), 409, "wallet_in_use");
   assert.equal(rows.size, 6);
