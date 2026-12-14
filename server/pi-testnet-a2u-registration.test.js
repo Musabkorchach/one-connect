@@ -45,6 +45,13 @@ test("completion reuses consent, verifies the same Pi identity and persists one 
           indexCreated = true;
         },
         async updateOne(filter, update, options) {
+          if (update.$set.piScopeEvidence) {
+            const row = record(filter);
+            assert.equal(options.upsert, undefined);
+            if (!row) return { matchedCount: 0 };
+            Object.assign(row, update.$set);
+            return { matchedCount: 1 };
+          }
           assert.ok(indexCreated);
           assert.equal(options.upsert, undefined);
           assert.deepEqual(filter.testnetWalletAddress, { $exists: false });
@@ -107,8 +114,11 @@ test("completion reuses consent, verifies the same Pi identity and persists one 
     { accessToken: "first-wallet" }, consumedSession)).status, 401);
   await expected(await complete("first", "rejected"), 403, "identity_mismatch");
   await expected(await complete("first", "second-wallet"), 403, "identity_mismatch");
-  await expected(await complete("first", "first"), 422, "wallet_unverified");
+  await expected(await complete("first", "first"), 200, "permissions_saved");
+  await expected(await status("first"), 200, "permissions_saved");
   await expected(await complete("first", "without-payments-scope"), 422, "payments_scope_missing");
+  assert.equal(rows.get("first").piScopeEvidence.payments, "missing");
+  assert.equal(rows.get("first").piScopeEvidence.walletAddress, "granted");
   await expected(await complete("first", "without-wallet-scope"), 422, "wallet_scope_missing");
   await expected(await complete("first", "invalid-scope-list"), 422, "scopes_unverified");
   await expected(await complete("first", "scope-rejected"), 403, "missing_scope");
@@ -127,13 +137,15 @@ test("completion reuses consent, verifies the same Pi identity and persists one 
   assert.ok(!JSON.stringify(reports).includes("never-log"));
   await expected(await complete("first", "missing-wallet"), 422, "wallet_not_on_testnet");
   for (const sdk of ["present", "missing", address]) {
-    await expected(await complete("first", "first", sdk), 422, "wallet_unverified");
+    await expected(await complete("first", "first", sdk), 200, "permissions_saved");
     const logged = diagnostic.mock.calls.at(-1).arguments[1];
     const parsed = JSON.parse(logged);
     assert.equal(parsed.sdkWalletPresence, sdk === address ? undefined : sdk);
     assert.equal(parsed.serverWalletStatus, sdk === address ? undefined : "missing");
     assert.ok(!logged.includes(address) && !logged.includes("never-log"));
   }
+  assert.equal(rows.get("first").piScopeEvidence.payments, "granted");
+  assert.equal(rows.get("first").testnetWalletAddress, undefined);
   assert.equal(writes, 0);
 
   for (const response of await Promise.all([complete("first", "first-wallet", "missing"), complete("first", "first-wallet", "missing")])) {

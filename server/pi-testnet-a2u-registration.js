@@ -14,6 +14,10 @@ function grantedScopes(response) {
   return Array.isArray(scopes) && scopes.every(scope => typeof scope === "string") ? scopes : null;
 }
 
+function scopeStatus(scopes, scope) {
+  return !scopes ? "unreadable" : scopes.includes(scope) ? "granted" : "missing";
+}
+
 function logWalletResponse(status, response, sdkWalletPresence, providerCode) {
   const fields = diagnosticFields.filter(path => {
     let node = response;
@@ -24,10 +28,9 @@ function logWalletResponse(status, response, sdkWalletPresence, providerCode) {
     return true;
   });
   const scopes = grantedScopes(response);
-  const scopeStatus = scope => !scopes ? "unreadable" : scopes.includes(scope) ? "granted" : "missing";
   console.info("A2U registration Pi wallet response", JSON.stringify({
-    status, fields, walletScope: scopeStatus("wallet_address"), paymentsScope: scopeStatus("payments"),
-    usernameScope: scopeStatus("username"), ...(providerCode && { providerCode }),
+    status, fields, walletScope: scopeStatus(scopes, "wallet_address"), paymentsScope: scopeStatus(scopes, "payments"),
+    usernameScope: scopeStatus(scopes, "username"), ...(providerCode && { providerCode }),
     ...(sdkWalletPresence && {
       sdkWalletPresence,
       serverWalletStatus: !response ? "unreadable" : isWallet(response.wallet_address) ? "valid_address_present" :
@@ -53,7 +56,7 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
 
   async function readConsent(filter) {
     return consents.findOne(filter, {
-      projection: { [walletField]: 1 }, readConcern: { level: "majority" }, maxTimeMS: 5000,
+      projection: { [walletField]: 1, piScopeEvidence: 1 }, readConcern: { level: "majority" }, maxTimeMS: 5000,
     });
   }
 
@@ -61,7 +64,11 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
     try {
       const row = await readConsent(consentFilter(req.user.verifiedPiUid));
       if (!row) return res.status(403).json({ state: "consent_missing" });
-      return res.json({ state: isWallet(row[walletField]) ? "registered" : "wallet_required",
+      const evidence = row.piScopeEvidence;
+      const permissionsSaved = evidence?.source === "pi_platform_me" &&
+        evidence.payments === "granted" && evidence.walletAddress === "granted";
+      return res.json({ state: isWallet(row[walletField]) ? "registered" :
+        permissionsSaved ? "permissions_saved" : "wallet_required",
         ...(settings.handoffKey && { handoffAvailable: true }) });
     } catch {
       return res.status(503).json({ state: "unavailable" });
@@ -153,10 +160,23 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
         logWalletResponse(identity.status, me, sdkWalletPresence);
         return res.status(403).json({ state: "identity_mismatch" });
       }
-      if (isWallet(row[walletField])) return res.json({ state: "registered" });
-
       const wallet = me.wallet_address;
       const scopes = grantedScopes(me);
+      const observedAt = new Date();
+      const recorded = await consents.updateOne({ ...filter, $or: [
+        { "piScopeEvidence.observedAt": { $lte: observedAt } },
+        { "piScopeEvidence.observedAt": { $exists: false } },
+      ] }, { $set: { piScopeEvidence: {
+        source: "pi_platform_me",
+        observedAt,
+        payments: scopeStatus(scopes, "payments"),
+        walletAddress: scopeStatus(scopes, "wallet_address"),
+      } } }, { writeConcern: { w: "majority" } });
+      if (!recorded.matchedCount) {
+        if (!await readConsent(filter)) return res.status(403).json({ state: "consent_missing" });
+        return res.status(409).json({ state: "unavailable" });
+      }
+      if (isWallet(row[walletField])) return res.json({ state: "registered" });
       const rejectedScope = !scopes ? "scopes_unverified" : !scopes.includes("payments") ? "payments_scope_missing" :
         !scopes.includes("wallet_address") ? "wallet_scope_missing" : null;
       if (rejectedScope) {
@@ -165,6 +185,7 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
       }
       if (!isWallet(wallet)) {
         logWalletResponse(identity.status, me, sdkWalletPresence);
+        if (wallet == null || wallet === "") return res.json({ state: "permissions_saved" });
         return res.status(422).json({ state: "wallet_unverified" });
       }
       if (sdkWalletPresence) logWalletResponse(identity.status, me, sdkWalletPresence);

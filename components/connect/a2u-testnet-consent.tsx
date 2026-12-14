@@ -23,6 +23,7 @@ const registrationCopy = {
     scopes_unverified: "تعذّر التحقق من الصلاحيات الممنوحة",
     missing_scope: "رفض Pi التفويض بسبب صلاحية ناقصة",
     wallet_unverified: "لم يُرجع Pi عنوان محفظة موثّقًا لهذه الجلسة",
+    permissions_saved: "حُفظت صلاحيات المدفوعات وقراءة عنوان المحفظة. التحقق من وجهة الدفع مؤجّل.",
     wallet_not_on_testnet: "لم يُعثر على المحفظة على Testnet",
     wallet_in_use: "هذه المحفظة مرتبطة بتسجيل آخر في الحملة",
     unavailable: "تعذّر التحقق من التسجيل الآن",
@@ -37,6 +38,7 @@ const registrationCopy = {
     scopes_unverified: "Granted Pi permissions could not be verified",
     missing_scope: "Pi rejected authorization because a permission is missing",
     wallet_unverified: "Pi returned no verified wallet address for this session",
+    permissions_saved: "Payment and wallet permissions were saved. Payout destination verification is deferred.",
     wallet_not_on_testnet: "The wallet was not found on Testnet",
     wallet_in_use: "This wallet is linked to another registration in this campaign",
     unavailable: "Registration could not be verified right now",
@@ -72,7 +74,7 @@ async function registrationRequest(apiOrigin: string, path: "/status" | "/comple
   if (state === "wallet_required" || state === "registered" || state === "consent_missing" ||
       state === "identity_mismatch" || state === "wallet_unverified" || state === "wallet_not_on_testnet" ||
       state === "wallet_in_use" || state === "payments_scope_missing" || state === "wallet_scope_missing" ||
-      state === "scopes_unverified" || state === "missing_scope") {
+      state === "scopes_unverified" || state === "missing_scope" || state === "permissions_saved") {
     return { state, handoffAvailable: result.handoffAvailable === true };
   }
   return { state: "unavailable" };
@@ -111,7 +113,7 @@ function A2uRegistration({ apiOrigin, language }: { apiOrigin: string; language:
     try {
       const session = await registrationSession(apiOrigin);
       const { state } = await registrationRequest(apiOrigin, "/status", session);
-      if (state !== "wallet_required") return setState(state);
+      if (state !== "wallet_required" && state !== "permissions_saved") return setState(state);
       const { accessToken, user } = await Pi.authenticate(
         ["username", "payments", "wallet_address"], onIncompletePaymentFound,
       );
