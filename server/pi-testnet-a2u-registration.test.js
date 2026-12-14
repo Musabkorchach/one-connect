@@ -27,9 +27,12 @@ test("completion reuses consent, verifies the same Pi identity and persists one 
     "missing-wallet": { uid: "first", wallet_address: missingAccount, credentials },
   };
   let writes = 0;
+  let time = Date.now();
+  let atlasUnavailable = false;
   let indexCreated = false;
   const app = createA2uConsentApp({
     settings: { registrationEnabled: true, campaign: registrationCampaign, origin: consentTestnetOrigin },
+    now: () => time,
     db: { databaseName: consentDatabase, collection(name) {
       assert.equal(name, "a2u_testnet_consents");
       function record(filter) {
@@ -38,7 +41,10 @@ test("completion reuses consent, verifies the same Pi identity and persists one 
         return rows.get(filter["_id.uid"]);
       }
       return {
-        async findOne(filter) { return record(filter); },
+        async findOne(filter) {
+          if (atlasUnavailable) throw new Error("fixture Atlas error");
+          return record(filter);
+        },
         async createIndex(fields, options) {
           assert.deepEqual(fields, { appId: 1, "_id.campaign": 1, testnetWalletAddress: 1 });
           assert.equal(options.unique, true);
@@ -98,6 +104,10 @@ test("completion reuses consent, verifies the same Pi identity and persists one 
   const status = async uid => post(registrationEndpoint + "/status", {}, await session(uid));
   const complete = async (uid, accessToken, sdkWalletPresence) => post(registrationEndpoint + "/complete",
     { accessToken, wallet_address: missingAccount, sdkWalletPresence }, await session(uid));
+  const diagnostics = (token, query = "", origin = consentTestnetOrigin) =>
+    fetch(base + registrationEndpoint + "/diagnostics" + query, {
+      headers: { Origin: origin, ...(token && { Authorization: "Bearer " + token }) },
+    });
   const expected = async (response, code, state) => {
     assert.equal(response.status, code);
     assert.deepEqual(await response.json(), { state });
@@ -108,6 +118,32 @@ test("completion reuses consent, verifies the same Pi identity and persists one 
   await expected(await status("outsider"), 403, "consent_missing");
   await expected(await complete("outsider", "outsider"), 403, "consent_missing");
   await expected(await status("first"), 200, "wallet_required");
+  assert.equal((await diagnostics()).status, 401);
+  assert.equal((await diagnostics(await session("first"), "?uid=second")).status, 400);
+  assert.equal((await diagnostics(await session("first"), "", "https://other.example")).status, 403);
+  const outsiderDiagnostic = await diagnostics(await session("outsider"));
+  assert.equal(outsiderDiagnostic.status, 200);
+  assert.deepEqual(await outsiderDiagnostic.json(), {
+    consent: "NOT_REGISTERED", payments: "PAYMENTS_NOT_VERIFIED", walletAddressPermission: "NOT_VERIFIED",
+    wallet: "WALLET_ADDRESS_UNAVAILABLE", registration: "NOT_REGISTERED", handoffAvailable: false,
+  });
+  const diagnosticSession = await session("first");
+  const initial = await diagnostics(diagnosticSession);
+  assert.equal(initial.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await initial.json(), {
+    consent: "CONSENT_SAVED", payments: "PAYMENTS_NOT_VERIFIED", walletAddressPermission: "NOT_VERIFIED",
+    wallet: "WALLET_ADDRESS_UNAVAILABLE", registration: "REGISTRATION_INCOMPLETE", handoffAvailable: false,
+  });
+  assert.equal((await diagnostics(diagnosticSession)).status, 401);
+  const expired = await session("first");
+  time += 60000;
+  assert.equal((await diagnostics(expired)).status, 401);
+  const unavailableSession = await session("first");
+  atlasUnavailable = true;
+  const unavailable = await diagnostics(unavailableSession);
+  assert.equal(unavailable.status, 503);
+  assert.deepEqual(await unavailable.json(), { registration: "VERIFICATION_ERROR" });
+  atlasUnavailable = false;
   const consumedSession = await session("first");
   await expected(await post(registrationEndpoint + "/status", {}, consumedSession), 200, "wallet_required");
   assert.equal((await post(registrationEndpoint + "/complete",
@@ -116,6 +152,13 @@ test("completion reuses consent, verifies the same Pi identity and persists one 
   await expected(await complete("first", "second-wallet"), 403, "identity_mismatch");
   await expected(await complete("first", "first"), 200, "permissions_saved");
   await expected(await status("first"), 200, "permissions_saved");
+  const granted = await (await diagnostics(await session("first"))).json();
+  assert.deepEqual(granted, {
+    consent: "CONSENT_SAVED", payments: "PAYMENTS_GRANTED", walletAddressPermission: "GRANTED",
+    wallet: "WALLET_ADDRESS_UNAVAILABLE", registration: "REGISTRATION_INCOMPLETE", handoffAvailable: false,
+  });
+  const other = await (await diagnostics(await session("second"))).json();
+  assert.equal(other.payments, "PAYMENTS_NOT_VERIFIED");
   await expected(await complete("first", "without-payments-scope"), 422, "payments_scope_missing");
   assert.equal(rows.get("first").piScopeEvidence.payments, "missing");
   assert.equal(rows.get("first").piScopeEvidence.walletAddress, "granted");
@@ -155,6 +198,10 @@ test("completion reuses consent, verifies the same Pi identity and persists one 
   assert.equal(successDiagnostic.sdkWalletPresence, "missing");
   assert.equal(successDiagnostic.serverWalletStatus, "valid_address_present");
   await expected(await status("first"), 200, "registered");
+  const completeState = await (await diagnostics(await session("first"))).json();
+  assert.equal(completeState.registration, "REGISTRATION_COMPLETE");
+  assert.equal(completeState.wallet, "WALLET_ADDRESS_VERIFIED");
+  assert.ok(!JSON.stringify(completeState).includes(address));
   await expected(await complete("second", "second-wallet"), 409, "wallet_in_use");
   assert.equal(rows.size, 6);
   assert.equal(writes, 1);
