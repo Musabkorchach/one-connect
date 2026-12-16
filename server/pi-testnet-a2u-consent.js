@@ -7,6 +7,12 @@ export function a2uConsentSettings(env) {
   const uri = env.ONECONNECT_A2U_CONSENT_MONGODB_URI;
   const campaign = env.ONECONNECT_A2U_CONSENT_CAMPAIGN;
   const registrationEnabled = env.ONECONNECT_A2U_REGISTRATION_COMPLETION === "1";
+  const ownerMode = env.OWNER_DIAGNOSTIC_MODE === "1";
+  if (!["0", "1", undefined].includes(env.OWNER_DIAGNOSTIC_MODE) ||
+      (ownerMode && (!registrationEnabled || env.OWNER_DIAGNOSTIC_NETWORK !== "Pi Testnet" ||
+        typeof env.OWNER_DIAGNOSTIC_UID !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(env.OWNER_DIAGNOSTIC_UID)))) {
+    throw new Error("Invalid owner diagnostic settings.");
+  }
   const handoffKey = env.ONECONNECT_A2U_UID_HANDOFF_KEY;
   if (env.ONECONNECT_A2U_CONSENT_APP_ID !== consentAppId ||
       !uri || env.MONGODB_URI || env.ONECONNECT_PRODUCTION_MONGODB_URI ||
@@ -16,7 +22,9 @@ export function a2uConsentSettings(env) {
       (handoffKey !== undefined && (!registrationEnabled || !/^[a-f0-9]{64}$/.test(handoffKey)))) {
     throw new Error("A2U consent requires a dedicated Testnet campaign and database.");
   }
-  return { uri, campaign, database: consentDatabase, origin: consentTestnetOrigin, registrationEnabled, handoffKey };
+  return { uri, campaign, database: consentDatabase, origin: consentTestnetOrigin, registrationEnabled, handoffKey,
+    ...(ownerMode && { ownerMode, ownerUid: env.OWNER_DIAGNOSTIC_UID, network: env.OWNER_DIAGNOSTIC_NETWORK,
+      appId: env.ONECONNECT_A2U_CONSENT_APP_ID }) };
 }
 
 export function registerA2uConsent({ app, settings, db, authenticateSession, parseBody }) {
@@ -43,6 +51,9 @@ export function registerA2uConsent({ app, settings, db, authenticateSession, par
           projection: { _id: 1 }, readConcern: { level: "majority" },
         })) throw error;
       }
+      const saved = await consents.findOne({ _id: id, appId: consentAppId, consentedAt: { $type: "date" } },
+        { projection: { _id: 1 }, readConcern: { level: "majority" }, maxTimeMS: 5000 });
+      if (!saved) return res.sendStatus(503);
       return res.json({ consented: true });
     } catch {
       return res.sendStatus(503);

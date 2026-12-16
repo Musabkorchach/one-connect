@@ -6,8 +6,12 @@ import { consentDatabase } from "./pi-testnet-a2u-consent.js";
 const walletField = "testnetWalletAddress";
 const isWallet = (address) => typeof address === "string" && StrKey.isValidEd25519PublicKey(address);
 const requestOptions = () => ({ redirect: "error", signal: AbortSignal.timeout(8000) });
-const diagnosticFields = ["uid", "credentials", "credentials.scopes", "wallet_address", "walletAddress",
-  "user.wallet_address", "user.walletAddress", "wallet.address"];
+function presence(value) {
+  if (value === undefined) return "missing";
+  if (value === null) return "null";
+  if (value === "") return "empty";
+  return isWallet(value) ? "present" : "invalid";
+}
 
 function grantedScopes(response) {
   const scopes = response?.credentials?.scopes;
@@ -18,27 +22,6 @@ function scopeStatus(scopes, scope) {
   return !scopes ? "unreadable" : scopes.includes(scope) ? "granted" : "missing";
 }
 
-function logWalletResponse(status, response, sdkWalletPresence, providerCode) {
-  const fields = diagnosticFields.filter(path => {
-    let node = response;
-    for (const key of path.split(".")) {
-      if (!node || typeof node !== "object" || !Object.hasOwn(node, key)) return false;
-      node = node[key];
-    }
-    return true;
-  });
-  const scopes = grantedScopes(response);
-  console.info("A2U registration Pi wallet response", JSON.stringify({
-    status, fields, walletScope: scopeStatus(scopes, "wallet_address"), paymentsScope: scopeStatus(scopes, "payments"),
-    usernameScope: scopeStatus(scopes, "username"), ...(providerCode && { providerCode }),
-    ...(sdkWalletPresence && {
-      sdkWalletPresence,
-      serverWalletStatus: !response ? "unreadable" : isWallet(response.wallet_address) ? "valid_address_present" :
-        Object.hasOwn(response, "wallet_address") ? "invalid" : "missing",
-    }),
-  }));
-}
-
 const handoffDurationMs = 5 * 60 * 1000;
 const hashCode = (code) => createHash("sha256").update(code).digest("hex");
 
@@ -47,7 +30,7 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
     throw new Error("Invalid database or campaign for Testnet registration.");
   }
   const consents = db.collection("a2u_testnet_consents");
-  let walletIndex;
+
 
   function consentFilter(uid) {
     return { "_id.campaign": registrationCampaign, "_id.uid": uid, appId: consentAppId,
@@ -56,8 +39,74 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
 
   async function readConsent(filter) {
     return consents.findOne(filter, {
-      projection: { [walletField]: 1, piScopeEvidence: 1 }, readConcern: { level: "majority" }, maxTimeMS: 5000,
+      projection: { [walletField]: 1, piScopeEvidence: 1, testnetWalletRegisteredAt: 1,
+        walletVerificationStatus: 1, walletVerificationSource: 1, registrationCompletedAt: 1,
+        registrationReason: 1, registrationAttempt: 1 }, readConcern: { level: "majority" }, maxTimeMS: 5000,
     });
+  }
+
+  // Deliberately return before registering any consent, handoff, index or write paths.
+  if (settings.ownerMode) {
+    app.post(registrationEndpoint + "/owner-check", authenticateSession, parseBody, async (req, res) => {
+      const session = req.user;
+      const token = req.body?.accessToken;
+      if (!session.ownerCheck || session.verifiedPiUid !== settings.ownerUid || typeof token !== "string" ||
+          hashCode(token) !== session.tokenDigest) return res.sendStatus(403);
+      let me;
+      try {
+        const response = await verifyFetch("https://api.minepi.com/v2/me", {
+          ...requestOptions(), headers: { Authorization: "Bearer " + token },
+        });
+        if (!response.ok) return res.sendStatus(403);
+        me = await response.json();
+      } catch { return res.sendStatus(503); }
+      if (me?.uid !== settings.ownerUid || (me.app_id !== undefined && me.app_id !== settings.appId) ||
+          (me.network !== undefined && me.network !== settings.network)) return res.sendStatus(403);
+      const scopes = grantedScopes(me);
+      const wallet = me.wallet_address;
+      const sdk = ["missing","null","empty","invalid","present"].includes(req.body.sdkWalletPresence)
+        ? req.body.sdkWalletPresence : "unknown";
+      const comparable = sdk === "present" && isWallet(wallet) && session.walletDigest &&
+        session.walletDigest === hashCode(session.sessionNonce + wallet) && typeof req.body.walletMismatch === "boolean";
+      const match = comparable ? !req.body.walletMismatch : null;
+      let exists = null;
+      let reason = !scopes ? "SCOPES_UNREADABLE" :
+        !["username","payments","wallet_address"].every(scope => scopes.includes(scope)) ? "PERMISSION_MISSING" :
+        sdk === "invalid" || presence(wallet) === "invalid" ? "INVALID_ADDRESS" :
+        !isWallet(wallet) ? "ADDRESS_UNAVAILABLE" :
+        sdk === "present" && match !== true ? "ADDRESS_CONFLICT" : "WALLET_NETWORK_UNVERIFIED";
+      if (reason === "WALLET_NETWORK_UNVERIFIED") {
+        try {
+          const account = await horizonFetch("https://api.testnet.minepi.com/accounts/" + wallet, requestOptions());
+          if (account.status === 404) exists = false;
+          else if (account.ok && (await account.json())?.account_id === wallet) exists = true;
+        } catch { /* Unknown is distinct from a missing account. */ }
+        if (exists !== true) reason = exists === false ? "ACCOUNT_ABSENT" : "TESTNET_UNAVAILABLE";
+      }
+      let row, read = false;
+      try {
+        row = await consents.findOne(consentFilter(me.uid), {
+          projection: { _id: 0, piScopeEvidence: 1, registrationCompletedAt: 1 },
+          readConcern: { level: "majority" }, maxTimeMS: 5000,
+        });
+        read = true;
+      } catch { /* Keep live Pi observations separate from an unavailable database. */ }
+      const history = row?.piScopeEvidence;
+      const historical = key => !read || history?.source !== "pi_platform_me" ? null :
+        history[key] === "granted" ? true : history[key] === "missing" ? false : null;
+      const granted = key => scopes ? scopes.includes(key) : null;
+      return res.json({
+        USERNAME_GRANTED: granted("username"), PAYMENTS_GRANTED: granted("payments"),
+        WALLET_PERMISSION_GRANTED: granted("wallet_address"), SDK_WALLET_PRESENT: sdk,
+        PLATFORM_ME_WALLET_PRESENT: presence(wallet), SDK_ME_ADDRESS_MATCH: match,
+        TESTNET_ACCOUNT_EXISTS: exists, WALLET_NETWORK_VERIFIED: false, WALLET_BINDING_VERIFIED: false,
+        REGISTRATION_STATUS: "READ_ONLY", INCOMPLETE_REASON: reason, DATABASE_READBACK: read,
+        EXISTING_CONSENT_FOUND: read ? Boolean(row) : null,
+        HISTORICAL_PAYMENTS: historical("payments"), HISTORICAL_WALLET_PERMISSION: historical("walletAddress"),
+        HISTORICAL_COMPLETION: read && row ? row.registrationCompletedAt instanceof Date : null,
+      });
+    });
+    return;
   }
 
   app.get(registrationEndpoint + "/diagnostics", authenticateSession, async (req, res) => {
@@ -68,13 +117,13 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
       const validEvidence = evidence?.source === "pi_platform_me" && evidence.observedAt instanceof Date;
       const paymentsGranted = validEvidence && evidence.payments === "granted";
       const walletScopeGranted = validEvidence && evidence.walletAddress === "granted";
-      const walletLinked = isWallet(row?.[walletField]);
       return res.json({
         consent: row ? "CONSENT_SAVED" : "NOT_REGISTERED",
         payments: paymentsGranted ? "PAYMENTS_GRANTED" : "PAYMENTS_NOT_VERIFIED",
         walletAddressPermission: walletScopeGranted ? "GRANTED" : "NOT_VERIFIED",
-        wallet: walletLinked ? "WALLET_ADDRESS_VERIFIED" : "WALLET_ADDRESS_UNAVAILABLE",
-        registration: row && paymentsGranted && walletLinked ? "REGISTRATION_COMPLETE" :
+        wallet:
+          row?.walletVerificationStatus === "UNVERIFIED" || row?.[walletField] ? "WALLET_VERIFICATION_PENDING" : "WALLET_ADDRESS_UNAVAILABLE",
+        registration:
           row ? "REGISTRATION_INCOMPLETE" : "NOT_REGISTERED",
         handoffAvailable: Boolean(row && settings.handoffKey),
       });
@@ -90,7 +139,7 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
       const evidence = row.piScopeEvidence;
       const permissionsSaved = evidence?.source === "pi_platform_me" &&
         evidence.payments === "granted" && evidence.walletAddress === "granted";
-      return res.json({ state: isWallet(row[walletField]) ? "registered" :
+      return res.json({ state:
         permissionsSaved ? "permissions_saved" : "wallet_required",
         ...(settings.handoffKey && { handoffAvailable: true }) });
     } catch {
@@ -150,94 +199,92 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
   app.post(registrationEndpoint + "/complete", authenticateSession, parseBody, async (req, res) => {
     const uid = req.user.verifiedPiUid;
     const token = req.body?.accessToken;
-    const sdkWalletPresence = ["present", "missing"].includes(req.body?.sdkWalletPresence)
-      ? req.body.sdkWalletPresence : undefined;
-    if (typeof token !== "string" || !/^[!-~]{1,3900}$/.test(token)) return res.sendStatus(400);
-
+    const sdk = ["present", "missing", "empty", "null", "invalid"].includes(req.body?.sdkWalletPresence)
+      ? req.body.sdkWalletPresence : "unknown";
+    const trace = { sdk, me: "unread", binding: "UNVERIFIED", testnet: "not_checked",
+      saved: false, readBack: false, reason: "unavailable" };
+    const reply = (code, state) => {
+      trace.reason = state;
+      return res.status(code).json({ state });
+    };
     try {
+      if (typeof token !== "string" || !/^[!-~]{1,3900}$/.test(token)) return reply(400, "identity_mismatch");
+      if (hashCode(token) !== req.user.tokenDigest) return reply(403, "identity_mismatch");
       const filter = consentFilter(uid);
       const row = await readConsent(filter);
-      if (!row) return res.status(403).json({ state: "consent_missing" });
-
+      if (!row) return reply(403, "consent_missing");
+      const observedAt = new Date();
       const identity = await verifyFetch("https://api.minepi.com/v2/me", {
         ...requestOptions(), headers: { Authorization: "Bearer " + token },
       });
       if (!identity.ok) {
-        const reply = typeof identity.json === "function" ? await identity.json().catch(() => null) : null;
-        const missingScope = [reply?.error, reply?.error?.code, reply?.code, reply?.error_code].includes("missing_scope");
-        logWalletResponse(identity.status, null, sdkWalletPresence, missingScope ? "missing_scope" : undefined);
-        if (missingScope) return res.status(403).json({ state: "missing_scope" });
-        if (identity.status === 401 || identity.status === 403) {
-          return res.status(403).json({ state: "identity_mismatch" });
-        }
-        return res.status(503).json({ state: "unavailable" });
+        const body = await identity.json().catch(() => null);
+        if ([body?.error, body?.error?.code, body?.code, body?.error_code].includes("missing_scope"))
+          return reply(403, "missing_scope");
+        return [401,403].includes(identity.status) ? reply(403, "identity_mismatch") : reply(503, "unavailable");
       }
-      let me;
-      try {
-        me = await identity.json();
-      } catch {
-        logWalletResponse(identity.status, null, sdkWalletPresence);
-        return res.status(503).json({ state: "unavailable" });
-      }
-      if (me?.uid !== uid) {
-        logWalletResponse(identity.status, me, sdkWalletPresence);
-        return res.status(403).json({ state: "identity_mismatch" });
-      }
-      const wallet = me.wallet_address;
+      const me = await identity.json();
+      if (me?.uid !== uid) return reply(403, "identity_mismatch");
       const scopes = grantedScopes(me);
-      const observedAt = new Date();
-      const recorded = await consents.updateOne({ ...filter, $or: [
-        { "piScopeEvidence.observedAt": { $lte: observedAt } },
-        { "piScopeEvidence.observedAt": { $exists: false } },
-      ] }, { $set: { piScopeEvidence: {
-        source: "pi_platform_me",
-        observedAt,
-        payments: scopeStatus(scopes, "payments"),
+      const wallet = me.wallet_address;
+      trace.me = presence(wallet);
+      trace.grants = {
+        username: scopeStatus(scopes, "username"), payments: scopeStatus(scopes, "payments"),
         walletAddress: scopeStatus(scopes, "wallet_address"),
-      } } }, { writeConcern: { w: "majority" } });
-      if (!recorded.matchedCount) {
-        if (!await readConsent(filter)) return res.status(403).json({ state: "consent_missing" });
-        return res.status(409).json({ state: "unavailable" });
-      }
-      if (isWallet(row[walletField])) return res.json({ state: "registered" });
-      const rejectedScope = !scopes ? "scopes_unverified" : !scopes.includes("payments") ? "payments_scope_missing" :
+      };
+      const attempt = randomBytes(16).toString("hex");
+      const update = {
+        piScopeEvidence: { source: "pi_platform_me", observedAt, ...trace.grants },
+        registrationAttempt: attempt,
+      };
+      // Only a direct, same-UID Platform API response can supply an address.
+      // SDK comparison is a veto, never evidence of ownership.
+      let reason = !scopes ? "scopes_unverified" : !scopes.includes("username") ? "username_scope_missing" :
+        !scopes.includes("payments") ? "payments_scope_missing" :
         !scopes.includes("wallet_address") ? "wallet_scope_missing" : null;
-      if (rejectedScope) {
-        logWalletResponse(identity.status, me, sdkWalletPresence);
-        return res.status(422).json({ state: rejectedScope });
+      if (!reason && (req.body.walletMismatch === true || sdk === "invalid" ||
+          (req.user.walletDigest && hashCode(req.user.sessionNonce + wallet) !== req.user.walletDigest) ||
+          (sdk === "present" && isWallet(wallet) && (!req.user.walletDigest || req.body.walletMismatch !== false))))
+        reason = "wallet_unverified";
+      if (!reason && !isWallet(wallet)) reason = trace.me === "invalid" ? "wallet_unverified" : "permissions_saved";
+      if (!reason && row[walletField] && row[walletField] !== wallet) reason = "wallet_unverified";
+      if (!reason) {
+        // A public account on Testnet does not bind this UID to that network.
+        trace.testnet = "failed";
+        try {
+          const account = await horizonFetch("https://api.testnet.minepi.com/accounts/" + wallet, requestOptions());
+          if (account.status === 404) reason = "wallet_not_on_testnet";
+          else if (!account.ok || (await account.json())?.account_id !== wallet) reason = "unavailable";
+          else {
+            trace.testnet = "passed";
+            reason = "WALLET_NETWORK_UNVERIFIED";
+          }
+        } catch { reason = "unavailable"; }
       }
-      if (!isWallet(wallet)) {
-        logWalletResponse(identity.status, me, sdkWalletPresence);
-        if (wallet == null || wallet === "") return res.json({ state: "permissions_saved" });
-        return res.status(422).json({ state: "wallet_unverified" });
+      // Compare and set both the observed version and the legacy wallet field.
+      const match = { ...filter, registrationAttempt: row.registrationAttempt === undefined ? { $exists: false } : row.registrationAttempt,
+        [walletField]: row[walletField] === undefined ? { $exists: false } : row[walletField] };
+      // Never replace a historical address, verification record or completion timestamp.
+      if (!row[walletField] && row.walletVerificationStatus !== "VERIFIED") {
+        update.walletVerificationStatus = sdk === "present" || sdk === "invalid" || row[walletField] ||
+          ["present", "invalid"].includes(trace.me) ? "UNVERIFIED" : "UNAVAILABLE";
       }
-      if (sdkWalletPresence) logWalletResponse(identity.status, me, sdkWalletPresence);
-      const account = await horizonFetch("https://api.testnet.minepi.com/accounts/" + wallet, requestOptions());
-      if (account.status === 404) return res.status(422).json({ state: "wallet_not_on_testnet" });
-      if (!account.ok || (await account.json())?.account_id !== wallet) {
-        return res.status(503).json({ state: "unavailable" });
-      }
-
-      walletIndex ??= consents.createIndex({ appId: 1, "_id.campaign": 1, [walletField]: 1 }, {
-        name: "unique_a2u_testnet_campaign_wallet", unique: true,
-        partialFilterExpression: { [walletField]: { $type: "string" } },
-      }).catch((error) => { walletIndex = undefined; throw error; });
-      await walletIndex;
-      try {
-        const result = await consents.updateOne({ ...filter, [walletField]: { $exists: false } }, {
-          $set: { [walletField]: wallet, testnetWalletRegisteredAt: new Date() },
-        }, { writeConcern: { w: "majority" } });
-        if (result.matchedCount || isWallet((await readConsent(filter))?.[walletField])) {
-          return res.json({ state: "registered" });
-        }
-        return res.status(409).json({ state: "unavailable" });
-      } catch (error) {
-        if (error?.code !== 11000) throw error;
-        if (isWallet((await readConsent(filter))?.[walletField])) return res.json({ state: "registered" });
-        return res.status(409).json({ state: "wallet_in_use" });
-      }
-    } catch {
-      return res.status(503).json({ state: "unavailable" });
+      update.registrationReason = reason ?? "WALLET_NETWORK_UNVERIFIED";
+      update.registrationObservation = { sdk, me: trace.me, testnet: trace.testnet };
+      const result = await consents.updateOne(match, { $set: update }, { writeConcern: { w: "majority" } });
+      trace.saved = result.matchedCount === 1;
+      const saved = await readConsent(filter);
+      trace.readBack = saved?.registrationAttempt === attempt;
+      if (!trace.saved || !trace.readBack) return reply(409, "unavailable");
+      const state = update.registrationReason;
+      return reply(["permissions_saved", "WALLET_NETWORK_UNVERIFIED"].includes(state) ? 200 :
+        state === "unavailable" ? 503 : 422, state);
+    } catch (error) {
+      trace.failure = error?.name === "MongoServerError" ? "storage" : "verification_or_storage";
+      if (Number.isSafeInteger(error?.code)) trace.code = error.code;
+      return error?.code === 11000 ? reply(409, "wallet_in_use") : reply(503, "unavailable");
+    } finally {
+      console.info("A2U registration", JSON.stringify(trace));
     }
   });
 }

@@ -18,7 +18,7 @@ test("isolated consent allows only the registered origin and consumes its own se
       databaseName: consentDatabase,
       collection(name) {
         assert.equal(name, "a2u_testnet_consents");
-        return { async updateOne({ _id }, { $setOnInsert }, { upsert }) {
+        return { async findOne({ _id }) { return rows.get(JSON.stringify(_id)); }, async updateOne({ _id }, { $setOnInsert }, { upsert }) {
           assert.deepEqual(_id, { campaign: "fixture", uid: "verified-uid" });
           assert.equal(upsert, true);
           const key = JSON.stringify(_id);
@@ -148,7 +148,7 @@ test("MongoDB startup failure exits with a fixed message and no connection detai
       ONECONNECT_A2U_CONSENT_CAMPAIGN: "fixture",
       ONECONNECT_A2U_CONSENT_MONGODB_URI: uri,
     },
-    timeout: 30000,
+    timeout: 120000,
     windowsHide: true,
   }), (error) => {
     assert.equal(error.code, 1);

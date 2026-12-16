@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { test } from "node:test";
-import { Keypair } from "@stellar/stellar-sdk";
+import { StrKey } from "@stellar/stellar-sdk";
 import { createA2uConsentApp } from "./pi-testnet-a2u-app.js";
 import { consentDatabase } from "./pi-testnet-a2u-consent.js";
 import {
   consentAppId, consentEndpoint, consentTestnetOrigin, registrationCampaign, registrationEndpoint,
 } from "../lib/pi-testnet-a2u-consent.mjs";
 
-test("completion reuses consent, verifies the same Pi identity and persists one unique wallet", async (t) => {
+test("completion verifies identity but never infers network ownership from account existence", async (t) => {
   const diagnostic = t.mock.method(console, "info", () => {});
-  const address = Keypair.random().publicKey();
-  const missingAccount = Keypair.random().publicKey();
+  const address = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 1));
+  const missingAccount = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 2));
   const consent = (uid) => ({ _id: { campaign: registrationCampaign, uid }, appId: consentAppId });
   const rows = new Map(["first", "second", "third", "fourth", "fifth", "sixth"].map(uid => [uid, consent(uid)]));
   const credentials = { scopes: ["username", "payments", "wallet_address"] };
@@ -51,23 +51,18 @@ test("completion reuses consent, verifies the same Pi identity and persists one 
           indexCreated = true;
         },
         async updateOne(filter, update, options) {
-          if (update.$set.piScopeEvidence) {
-            const row = record(filter);
-            assert.equal(options.upsert, undefined);
-            if (!row) return { matchedCount: 0 };
-            Object.assign(row, update.$set);
-            return { matchedCount: 1 };
-          }
-          assert.ok(indexCreated);
           assert.equal(options.upsert, undefined);
-          assert.deepEqual(filter.testnetWalletAddress, { $exists: false });
           const row = record(filter);
-          if (!row || row.testnetWalletAddress) return { matchedCount: 0 };
-          if ([...rows.values()].some(entry => entry.testnetWalletAddress === update.$set.testnetWalletAddress)) {
-            throw Object.assign(new Error(), { code: 11000 });
+          if (!row) return { matchedCount: 0 };
+          const wallet = update.$set.testnetWalletAddress;
+          if (wallet) {
+            assert.ok(indexCreated);
+            if ([...rows.values()].some(entry => entry !== row && entry.testnetWalletAddress === wallet)) {
+              throw Object.assign(new Error(), { code: 11000 });
+            }
+            if (!row.testnetWalletAddress) writes++;
           }
           Object.assign(row, update.$set);
-          writes++;
           return { matchedCount: 1 };
         },
       };
@@ -103,7 +98,7 @@ test("completion reuses consent, verifies the same Pi identity and persists one 
   };
   const status = async uid => post(registrationEndpoint + "/status", {}, await session(uid));
   const complete = async (uid, accessToken, sdkWalletPresence) => post(registrationEndpoint + "/complete",
-    { accessToken, wallet_address: missingAccount, sdkWalletPresence }, await session(uid));
+    { accessToken, wallet_address: missingAccount, sdkWalletPresence }, await session(identities[accessToken]?.uid === uid ? accessToken : uid));
   const diagnostics = (token, query = "", origin = consentTestnetOrigin) =>
     fetch(base + registrationEndpoint + "/diagnostics" + query, {
       headers: { Origin: origin, ...(token && { Authorization: "Bearer " + token }) },
@@ -164,46 +159,39 @@ test("completion reuses consent, verifies the same Pi identity and persists one 
   assert.equal(rows.get("first").piScopeEvidence.walletAddress, "granted");
   await expected(await complete("first", "without-wallet-scope"), 422, "wallet_scope_missing");
   await expected(await complete("first", "invalid-scope-list"), 422, "scopes_unverified");
-  await expected(await complete("first", "scope-rejected"), 403, "missing_scope");
+  const boundSession = await session("first");
+  identities.first = { uid: "first", credentials };
+  await expected(await post(registrationEndpoint + "/complete",
+    { accessToken: "first-wallet" }, boundSession), 403, "identity_mismatch");
   const reports = diagnostic.mock.calls.map(call => JSON.parse(call.arguments[1]));
-  assert.deepEqual(reports.map(({ status, walletScope, paymentsScope, usernameScope }) =>
-    [status, walletScope, paymentsScope, usernameScope]), [
-    [401, "unreadable", "unreadable", "unreadable"],
-    [200, "granted", "granted", "granted"],
-    [200, "granted", "granted", "granted"],
-    [200, "granted", "missing", "granted"],
-    [200, "missing", "granted", "granted"],
-    [200, "unreadable", "unreadable", "unreadable"],
-    [401, "unreadable", "unreadable", "unreadable"],
-  ]);
-  assert.equal(reports.at(-1).providerCode, "missing_scope");
+  assert.ok(reports.some(r => r.grants?.payments === "missing"));
+  assert.ok(reports.some(r => r.grants?.walletAddress === "missing"));
+  assert.ok(reports.some(r => r.reason === "identity_mismatch"));
   assert.ok(!JSON.stringify(reports).includes("never-log"));
   await expected(await complete("first", "missing-wallet"), 422, "wallet_not_on_testnet");
   for (const sdk of ["present", "missing", address]) {
     await expected(await complete("first", "first", sdk), 200, "permissions_saved");
     const logged = diagnostic.mock.calls.at(-1).arguments[1];
     const parsed = JSON.parse(logged);
-    assert.equal(parsed.sdkWalletPresence, sdk === address ? undefined : sdk);
-    assert.equal(parsed.serverWalletStatus, sdk === address ? undefined : "missing");
+    assert.equal(parsed.sdk, sdk === address ? "unknown" : sdk);
+    assert.equal(parsed.me, "missing");
     assert.ok(!logged.includes(address) && !logged.includes("never-log"));
   }
   assert.equal(rows.get("first").piScopeEvidence.payments, "granted");
   assert.equal(rows.get("first").testnetWalletAddress, undefined);
   assert.equal(writes, 0);
 
-  for (const response of await Promise.all([complete("first", "first-wallet", "missing"), complete("first", "first-wallet", "missing")])) {
-    await expected(response, 200, "registered");
-  }
-  const successDiagnostic = JSON.parse(diagnostic.mock.calls.at(-1).arguments[1]);
-  assert.equal(successDiagnostic.sdkWalletPresence, "missing");
-  assert.equal(successDiagnostic.serverWalletStatus, "valid_address_present");
-  await expected(await status("first"), 200, "registered");
-  const completeState = await (await diagnostics(await session("first"))).json();
-  assert.equal(completeState.registration, "REGISTRATION_COMPLETE");
-  assert.equal(completeState.wallet, "WALLET_ADDRESS_VERIFIED");
-  assert.ok(!JSON.stringify(completeState).includes(address));
-  await expected(await complete("second", "second-wallet"), 409, "wallet_in_use");
-  assert.equal(rows.size, 6);
-  assert.equal(writes, 1);
-  assert.equal(rows.get("first").testnetWalletAddress, address);
+  await expected(await complete("first","first-wallet","missing"),200,"WALLET_NETWORK_UNVERIFIED");
+  const report = JSON.parse(diagnostic.mock.calls.at(-1).arguments[1]);
+  assert.ok(report.saved && report.readBack);
+  assert.equal(report.binding,"UNVERIFIED");
+  assert.equal(report.testnet,"passed");
+  await expected(await status("first"),200,"permissions_saved");
+  const check = await (await diagnostics(await session("first"))).json();
+  assert.equal(check.registration,"REGISTRATION_INCOMPLETE");
+  assert.equal(check.wallet,"WALLET_VERIFICATION_PENDING");
+  assert.equal(rows.get("first").registrationCompletedAt,undefined);
+  assert.equal(rows.get("first").testnetWalletAddress,undefined);
+  assert.equal(writes,0);
+  assert.equal(indexCreated,false);
 });
