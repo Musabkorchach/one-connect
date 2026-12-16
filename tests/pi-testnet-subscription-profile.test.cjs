@@ -94,6 +94,7 @@ function mount({ origin = "https://demo-kzmpbl6a30a2bigtxrna.vusercontent.net", 
     "@/contexts/connect-context": { useConnect: () => ({ t: { profileTitle: "Profil" },
       profile: { username: "pioneer", displayName: "Pioneer", language: "fr" } }) },
     "@/contexts/pi-auth-context": { usePiAuth: () => auth }, "@/lib/connect/data": { LANGUAGES: [] },
+    "./a2u-testnet-consent": { A2uTestnetConsent: () => null },
     "./account-subscription-status": status, "./ui": ui, "./icons": {}, "./feedback": {},
   })[name], profile, browse);
   const entry = nodes(profile.ProfileView()).find(node => node.type === status.AccountSubscriptionStatus);
