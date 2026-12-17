@@ -1,6 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
 import { StrKey } from "@stellar/stellar-sdk";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { consentAppId, registrationCampaign, registrationEndpoint } from "../lib/pi-testnet-a2u-consent.mjs";
+import { consentTestnetOrigin, consentAppId, registrationCampaign, registrationEndpoint } from "../lib/pi-testnet-a2u-consent.mjs";
 import { consentDatabase } from "./pi-testnet-a2u-consent.js";
 
 const walletField = "testnetWalletAddress";
@@ -39,7 +40,7 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
 
   async function readConsent(filter) {
     return consents.findOne(filter, {
-      projection: { [walletField]: 1, piScopeEvidence: 1, testnetWalletRegisteredAt: 1,
+      projection: { identityRegistrationV1: 1, consentedAt: 1, [walletField]: 1, piScopeEvidence: 1, testnetWalletRegisteredAt: 1,
         walletVerificationStatus: 1, walletVerificationSource: 1, registrationCompletedAt: 1,
         registrationReason: 1, registrationAttempt: 1 }, readConcern: { level: "majority" }, maxTimeMS: 5000,
     });
@@ -109,28 +110,156 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
     return;
   }
 
+  // This namespace must never populate the scope/address fields consumed by payment runners.
+  // Only legacy regression fixtures supply this option. Deployed settings always have a URI.
+  const legacyFixture = settings.legacyFixture === true && !settings.uri;
+  const confirmations = new Map();
+  const identityState = "RECIPIENT_IDENTITY_AND_CONSENT_VERIFIED";
+  function savedIdentity(row) {
+    const e = row?.identityRegistrationV1;
+    const f = e?.flags;
+    if (!e || e.source !== "pi_platform_me" || e.expectedAppId !== consentAppId ||
+        e.expectedNetwork !== "Pi Testnet" ||
+        (e.appClaimPresent ? e.appId !== consentAppId : e.appId !== undefined) ||
+        (e.networkClaimPresent ? e.network !== "Pi Testnet" : e.network !== undefined) ||
+        !(e.observedAt instanceof Date) || !(row.consentedAt instanceof Date) ||
+        e.consentedAt?.valueOf() !== row.consentedAt.valueOf() || !/^[a-f0-9]{32}$/.test(e.attempt) ||
+        f?.CONSENT_VERIFIED !== true || f.RECIPIENT_UID_VERIFIED !== true ||
+        f.WALLET_NETWORK_VERIFIED !== false || f.WALLET_BINDING_VERIFIED !== false ||
+        f.PAYMENT_DESTINATION_VERIFIED !== false || f.EXECUTION_AUTHORIZED !== false) return null;
+    return e;
+  }
+
+  function identityComplete(e) {
+    return e?.state === identityState && e.flags.IDENTITY_REGISTRATION_VERIFIED === true && e.flags.USERNAME_PERMISSION_GRANTED === true &&
+      e.flags.PAYMENTS_PERMISSION_GRANTED === true && e.flags.WALLET_PERMISSION_GRANTED === true;
+  }
+
+  app.post(registrationEndpoint + "/identity", authenticateSession, parseBody, async (req, res) => {
+    const fail = (code, state = "unavailable") => res.status(code).json({ state });
+    const { verifiedPiUid: uid, tokenDigest, compareWallet, sessionNonce, walletDigest } = req.user;
+    confirmations.delete(uid);
+    const token = req.body?.accessToken;
+    if (!req.user.accountChecked || !compareWallet || typeof token !== "string" || !/^[!-~]{1,3900}$/.test(token) ||
+        hashCode(token) !== tokenDigest) return fail(403, "identity_mismatch");
+    if (settings.origin !== consentTestnetOrigin) return fail(403, "identity_mismatch");
+    try {
+      const filter = consentFilter(uid);
+      const row = await readConsent(filter);
+      if (!(row?.consentedAt instanceof Date) || !(row.consentedAt.valueOf() <= Date.now()))
+        return fail(403, "consent_missing");
+      const response = await verifyFetch("https://api.minepi.com/v2/me", {
+        ...requestOptions(), headers: { Authorization: "Bearer " + token },
+      });
+      if (!response.ok) return [401,403].includes(response.status)
+        ? fail(403, "identity_mismatch") : fail(503);
+      const me = await response.json();
+      if (me?.uid !== uid || (me.app_id !== undefined && me.app_id !== consentAppId) ||
+          (me.network !== undefined && me.network !== "Pi Testnet")) return fail(403, "identity_mismatch");
+      const scopes = grantedScopes(me);
+      if (!scopes) return fail(422, "scopes_unverified");
+      const wallet = me.wallet_address;
+      const sdk = req.body.sdkWalletPresence;
+      if (!["missing", "empty", "null", "present", "invalid"].includes(sdk)) return fail(400);
+      const conflict = sdk === "invalid" || presence(wallet) === "invalid" ||
+        req.body.walletMismatch === true ||
+        (walletDigest && hashCode(sessionNonce + wallet) !== walletDigest) ||
+        (sdk === "present" && isWallet(wallet) && (!walletDigest || req.body.walletMismatch !== false)) ||
+        (isWallet(wallet) && row[walletField] && row[walletField] !== wallet);
+      const granted = scope => req.user.scopes.includes(scope) && scopes.includes(scope);
+      const flags = {
+        CONSENT_VERIFIED: true, RECIPIENT_UID_VERIFIED: true,
+        USERNAME_PERMISSION_GRANTED: granted("username"),
+        PAYMENTS_PERMISSION_GRANTED: granted("payments"),
+        WALLET_PERMISSION_GRANTED: granted("wallet_address"),
+        WALLET_ADDRESS_AVAILABLE: isWallet(wallet),
+        WALLET_NETWORK_VERIFIED: false, WALLET_BINDING_VERIFIED: false,
+        PAYMENT_DESTINATION_VERIFIED: false, EXECUTION_AUTHORIZED: false,
+      };
+      const state = !flags.USERNAME_PERMISSION_GRANTED ? "username_scope_missing" :
+        !flags.PAYMENTS_PERMISSION_GRANTED ? "payments_scope_missing" :
+        !flags.WALLET_PERMISSION_GRANTED ? "wallet_scope_missing" :
+        conflict ? "wallet_unverified" : identityState;
+      flags.IDENTITY_REGISTRATION_VERIFIED = state === identityState;
+      const evidence = {
+        attempt: randomBytes(16).toString("hex"), source: "pi_platform_me", observedAt: new Date(),
+        consentedAt: row.consentedAt, expectedAppId: consentAppId, expectedNetwork: "Pi Testnet",
+        ...(me.app_id !== undefined && { appId: me.app_id }),
+        ...(me.network !== undefined && { network: me.network }),
+        appClaimPresent: me.app_id !== undefined, networkClaimPresent: me.network !== undefined,
+        walletPresence: presence(wallet), sdkPresence: sdk, state, flags,
+      };
+      const previous = row.identityRegistrationV1;
+      // Collapse consecutive equivalent observations. Preserve the first and most recent
+      // attempt, count, and every transition. Never evict a prior entry at capacity.
+      const comparable = item => {
+        const copy = { ...item };
+        for (const key of ["attempt", "observedAt", "firstObservedAt", "firstAttempt", "observations"])
+          delete copy[key];
+        return copy;
+      };
+      const repeat = previous !== undefined && isDeepStrictEqual(comparable(previous), comparable(evidence));
+      if (repeat) {
+        evidence.firstObservedAt = previous.firstObservedAt ?? previous.observedAt;
+        evidence.firstAttempt = previous.firstAttempt ?? previous.attempt;
+        evidence.observations = (previous.observations ?? 1) + 1;
+      }
+      const archive = previous !== undefined && !repeat;
+      const match = { ...filter, consentedAt: row.consentedAt,
+        ...(archive && { "identityRegistrationHistoryV1.63": { $exists: false } }),
+        identityRegistrationV1: previous === undefined ? { $exists: false } : previous,
+        [walletField]: row[walletField] === undefined ? { $exists: false } : row[walletField] };
+      const write = await consents.updateOne(match, {
+        $set: { identityRegistrationV1: evidence },
+        ...(archive && { $push: { identityRegistrationHistoryV1: previous } }),
+      }, { writeConcern: { w: "majority" } });
+      if (!write.acknowledged || write.matchedCount !== 1) return fail(409);
+      const saved = savedIdentity(await readConsent(filter));
+      if (!isDeepStrictEqual(saved, evidence)) return fail(409);
+      if (!identityComplete(saved)) return res.status(422).json({ state, flags });
+      // One use, bound to this token and verified attempt. Never restore success from disk alone.
+      const receipt = randomBytes(24).toString("hex");
+      const entry = { receipt, tokenDigest, evidence, expires: Date.now() + 60000 };
+      confirmations.set(uid, entry);
+      setTimeout(() => {
+        if (confirmations.get(uid) === entry) confirmations.delete(uid);
+      }, 60000).unref();
+      return res.json({ state, flags, receipt });
+    } catch { return fail(503); }
+  });
+
   app.get(registrationEndpoint + "/diagnostics", authenticateSession, async (req, res) => {
     if (Object.keys(req.query).length) return res.sendStatus(400);
     try {
       const row = await readConsent(consentFilter(req.user.verifiedPiUid));
+      const identity = savedIdentity(row);
+      const entry = confirmations.get(req.user.verifiedPiUid);
+      const current = Boolean(identityComplete(identity) && entry && req.user.accountChecked &&
+        entry.receipt === req.user.receipt && entry.expires > Date.now() &&
+        entry.tokenDigest === req.user.tokenDigest && isDeepStrictEqual(entry.evidence, identity) &&
+        ["username", "payments", "wallet_address"].every(scope => req.user.scopes.includes(scope)));
+      if (entry && entry.receipt === req.user.receipt) confirmations.delete(req.user.verifiedPiUid);
       const evidence = row?.piScopeEvidence;
       const validEvidence = evidence?.source === "pi_platform_me" && evidence.observedAt instanceof Date;
       const paymentsGranted = validEvidence && evidence.payments === "granted";
       const walletScopeGranted = validEvidence && evidence.walletAddress === "granted";
       return res.json({
         consent: row ? "CONSENT_SAVED" : "NOT_REGISTERED",
-        payments: paymentsGranted ? "PAYMENTS_GRANTED" : "PAYMENTS_NOT_VERIFIED",
-        walletAddressPermission: walletScopeGranted ? "GRANTED" : "NOT_VERIFIED",
+        ...(identity && { identityVerified: current }),
+        payments: (legacyFixture ? paymentsGranted : Boolean(row && req.user.scopes.includes("payments"))) ? "PAYMENTS_GRANTED" : "PAYMENTS_NOT_VERIFIED",
+        walletAddressPermission: (legacyFixture ? walletScopeGranted : Boolean(row && req.user.scopes.includes("wallet_address"))) ? "GRANTED" : "NOT_VERIFIED",
         wallet:
           row?.walletVerificationStatus === "UNVERIFIED" || row?.[walletField] ? "WALLET_VERIFICATION_PENDING" : "WALLET_ADDRESS_UNAVAILABLE",
         registration:
           row ? "REGISTRATION_INCOMPLETE" : "NOT_REGISTERED",
-        handoffAvailable: Boolean(row && settings.handoffKey),
+        handoffAvailable: Boolean(legacyFixture && row && settings.handoffKey),
       });
     } catch {
       return res.status(503).json({ registration: "VERIFICATION_ERROR" });
     }
   });
+
+  if (!legacyFixture) return;
 
   app.post(registrationEndpoint + "/status", authenticateSession, async (req, res) => {
     try {

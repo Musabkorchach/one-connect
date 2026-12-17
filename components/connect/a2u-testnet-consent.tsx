@@ -26,6 +26,7 @@ const registrationCopy = {
     scopes_unverified: "تعذّر التحقق من الصلاحيات الممنوحة",
     missing_scope: "رفض Pi التفويض بسبب صلاحية ناقصة",
     wallet_unverified: "لم يُرجع Pi عنوان محفظة موثّقًا لهذه الجلسة",
+    RECIPIENT_IDENTITY_AND_CONSENT_VERIFIED: "تم تأكيد هويتك وموافقتك على المشاركة بنجاح. سيتم التحقق من وجهة الاستلام والأهلية قبل تنفيذ أي تحويل.",
     permissions_saved: "حُفظت صلاحيات المدفوعات وقراءة عنوان المحفظة. التحقق من وجهة الدفع مؤجّل.",
     wallet_not_on_testnet: "لم يُعثر على المحفظة على Testnet",
     wallet_in_use: "هذه المحفظة مرتبطة بتسجيل آخر في الحملة",
@@ -43,6 +44,7 @@ const registrationCopy = {
     scopes_unverified: "Granted Pi permissions could not be verified",
     missing_scope: "Pi rejected authorization because a permission is missing",
     wallet_unverified: "Pi returned no verified wallet address for this session",
+    RECIPIENT_IDENTITY_AND_CONSENT_VERIFIED: "Your identity and consent to participate have been confirmed. The receiving destination and eligibility will be checked before any transfer.",
     permissions_saved: "Payment and wallet permissions were saved. Payout destination verification is deferred.",
     wallet_not_on_testnet: "The wallet was not found on Testnet",
     wallet_in_use: "This wallet is linked to another registration in this campaign",
@@ -60,6 +62,7 @@ const registrationCopy = {
     scopes_unverified: "Les autorisations Pi accordées n’ont pas pu être vérifiées",
     missing_scope: "Pi a refusé l’autorisation car une permission est manquante",
     wallet_unverified: "Pi n’a pas renvoyé d’adresse de portefeuille vérifiée",
+    RECIPIENT_IDENTITY_AND_CONSENT_VERIFIED: "Votre identité et votre consentement à participer sont confirmés. La destination et votre éligibilité seront vérifiées avant tout transfert.",
     permissions_saved: "Les autorisations ont été enregistrées. La vérification de la destination est différée.",
     wallet_not_on_testnet: "Le portefeuille est introuvable sur Testnet",
     wallet_in_use: "Ce portefeuille est déjà associé à une autre inscription",
@@ -116,6 +119,7 @@ const diagnosticCopy = {
 } as const;
 
 type RegistrationDiagnostics = {
+  identityVerified?: boolean;
   consent: "CONSENT_SAVED" | "NOT_REGISTERED";
   payments: "PAYMENTS_GRANTED" | "PAYMENTS_NOT_VERIFIED";
   walletAddressPermission: "GRANTED" | "NOT_VERIFIED";
@@ -126,11 +130,14 @@ type RegistrationDiagnostics = {
 type RegistrationState = keyof typeof registrationCopy.en | "wallet_required";
 type SdkWalletPresence = "present" | "missing" | "null" | "empty" | "invalid";
 
-async function registrationSession(apiOrigin: string, signal: AbortSignal | undefined, accessToken: string, compareWallet = false) {
+async function registrationSession(apiOrigin: string, signal: AbortSignal | undefined, accessToken: string, compareWallet = false, expectedUid?: string, receipt?: string) {
   if (!accessToken) throw new Error();
+  const accountProof = expectedUid ? Array.from(new Uint8Array(await crypto.subtle.digest(
+    "SHA-256", new TextEncoder().encode(accessToken + ":" + expectedUid)
+  )), byte => byte.toString(16).padStart(2, "0")).join("") : undefined;
   const response = await fetch(apiOrigin + "/api/auth/verify", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ accessToken, compareWallet }), redirect: "error", cache: "no-store", signal,
+    body: JSON.stringify({ accessToken, compareWallet, accountProof, receipt }), redirect: "error", cache: "no-store", signal,
   });
   if (!response.ok) throw new Error();
   const { sessionToken, walletDigest, ownerReadOnly } = await response.json();
@@ -152,27 +159,37 @@ async function readRegistrationDiagnostics(apiOrigin: string, signal: AbortSigna
       !["WALLET_VERIFICATION_PENDING", "WALLET_ADDRESS_VERIFIED", "WALLET_ADDRESS_UNAVAILABLE"].includes(result?.wallet) ||
       !["REGISTRATION_COMPLETE", "REGISTRATION_INCOMPLETE", "NOT_REGISTERED"].includes(result?.registration) ||
       typeof result?.handoffAvailable !== "boolean") throw new Error();
-  if (result.registration === "REGISTRATION_COMPLETE" &&
+  if (result.registration === "REGISTRATION_COMPLETE" || result.handoffAvailable) throw new Error();
+  if (result.identityVerified === true &&
       (result.consent !== "CONSENT_SAVED" || result.payments !== "PAYMENTS_GRANTED" ||
-       result.walletAddressPermission !== "GRANTED" || result.wallet !== "WALLET_ADDRESS_VERIFIED")) throw new Error();
+       result.walletAddressPermission !== "GRANTED")) throw new Error();
   return result;
 }
 
 async function completeRegistration(apiOrigin: string, sessionToken: string,
-  authorization: { accessToken: string; sdkWalletPresence: SdkWalletPresence }): Promise<RegistrationState> {
-  const response = await fetch(apiOrigin + registrationEndpoint + "/complete", {
+  authorization: { accessToken: string; sdkWalletPresence: SdkWalletPresence },
+  confirm: (receipt: string) => void): Promise<RegistrationState> {
+  const response = await fetch(apiOrigin + registrationEndpoint + "/identity", {
     method: "POST", headers: { Authorization: "Bearer " + sessionToken, "Content-Type": "application/json" },
     body: JSON.stringify(authorization), redirect: "error", cache: "no-store",
   });
   const result = await response.json().catch(() => null);
   const state: unknown = result?.state;
-  if (!response.ok && (state === "registered" || state === "permissions_saved")) return "unavailable";
-  if (state === "WALLET_NETWORK_UNVERIFIED" || state === "username_scope_missing" || state === "wallet_required" || state === "registered" || state === "consent_missing" ||
-      state === "identity_mismatch" || state === "wallet_unverified" || state === "wallet_not_on_testnet" ||
-      state === "wallet_in_use" || state === "payments_scope_missing" || state === "wallet_scope_missing" ||
-      state === "scopes_unverified" || state === "missing_scope" || state === "permissions_saved") {
+  if (state === "RECIPIENT_IDENTITY_AND_CONSENT_VERIFIED") {
+    const flags = result.flags;
+    if (!response.ok || flags?.IDENTITY_REGISTRATION_VERIFIED !== true ||
+        flags.CONSENT_VERIFIED !== true || flags.RECIPIENT_UID_VERIFIED !== true ||
+        flags.USERNAME_PERMISSION_GRANTED !== true || flags.PAYMENTS_PERMISSION_GRANTED !== true ||
+        flags.WALLET_PERMISSION_GRANTED !== true || flags.EXECUTION_AUTHORIZED !== false ||
+        flags.WALLET_NETWORK_VERIFIED !== false || flags.WALLET_BINDING_VERIFIED !== false ||
+        flags.PAYMENT_DESTINATION_VERIFIED !== false || typeof result.receipt !== "string" ||
+        !/^[a-f0-9]{48}$/.test(result.receipt)) return "unavailable";
+    confirm(result.receipt);
     return state;
   }
+  if (state === "username_scope_missing" || state === "consent_missing" || state === "identity_mismatch" ||
+      state === "wallet_unverified" || state === "payments_scope_missing" || state === "wallet_scope_missing" ||
+      state === "scopes_unverified" || state === "missing_scope") return state;
   return "unavailable";
 }
 
@@ -261,7 +278,6 @@ function A2uRegistration({ apiOrigin, language }: { apiOrigin: string; language:
   const [diagnostics, setDiagnostics] = useState<RegistrationDiagnostics | "VERIFICATION_ERROR">();
   const [state, setState] = useState<RegistrationState>("checking");
   const [busy, setBusy] = useState(false);
-  const [handoffCode, setHandoffCode] = useState<string>();
   const [incompletePaymentFound, setIncompletePaymentFound] = useState(false);
 
   const [owner, setOwner] = useState(false);
@@ -277,7 +293,7 @@ function A2uRegistration({ apiOrigin, language }: { apiOrigin: string; language:
         if (signal.aborted) return;
         if (!initial.accessToken || !initial.user?.uid) throw new Error();
         account.current = initial.user.uid;
-        const session = await registrationSession(apiOrigin, signal, initial.accessToken);
+        const session = await registrationSession(apiOrigin, signal, initial.accessToken, false, initial.user.uid);
         if (signal.aborted) return;
         if (session.ownerReadOnly) return setOwner(true);
         const result = await readRegistrationDiagnostics(apiOrigin, signal, initial.accessToken, session.sessionToken);
@@ -298,24 +314,25 @@ function A2uRegistration({ apiOrigin, language }: { apiOrigin: string; language:
   async function complete() {
     await onceAtATime(lock, async () => {
       setBusy(true);
-      setHandoffCode(undefined);
       setIncompletePaymentFound(false);
       setState("checking");
       try {
+        let receipt: string | undefined;
         const result = await freshRegistration(Pi, account.current,
-          (token: string) => registrationSession(apiOrigin, undefined, token, true),
+          (token: string) => registrationSession(apiOrigin, undefined, token, true, account.current),
           (session: string, body: { accessToken: string; sdkWalletPresence: SdkWalletPresence }) =>
-            completeRegistration(apiOrigin, session, body),
+            completeRegistration(apiOrigin, session, body, value => { receipt = value; }),
           () => setIncompletePaymentFound(true));
         if (!result.accessToken) {
           setDiagnostics(undefined);
           return setState(result.state as RegistrationState);
         }
-        const saved = await readRegistrationDiagnostics(apiOrigin, undefined, result.accessToken);
-        if (result.state !== "registered" && saved.registration === "REGISTRATION_COMPLETE") throw new Error();
+        const refreshed = await registrationSession(apiOrigin, undefined, result.accessToken, false, account.current, receipt);
+        const saved = await readRegistrationDiagnostics(apiOrigin, undefined, result.accessToken, refreshed.sessionToken);
+        if (result.state === "RECIPIENT_IDENTITY_AND_CONSENT_VERIFIED" && saved.identityVerified !== true)
+          throw new Error();
         setDiagnostics(saved);
-        setState(result.state === "registered" && saved.registration !== "REGISTRATION_COMPLETE"
-          ? "unavailable" : result.state);
+        setState(result.state);
       } catch {
         setDiagnostics("VERIFICATION_ERROR");
         setState("unavailable");
@@ -323,35 +340,6 @@ function A2uRegistration({ apiOrigin, language }: { apiOrigin: string; language:
         setBusy(false);
       }
     });
-  }
-
-  async function createHandoff() {
-    if (lock.current) return;
-    lock.current = true;
-    setBusy(true);
-    setHandoffCode(undefined);
-    try {
-      const auth = await Pi.authenticate([], () => {});
-      if (!auth.accessToken || auth.user?.uid !== account.current) throw new Error();
-      const { sessionToken: session } = await registrationSession(apiOrigin, undefined, auth.accessToken);
-      const response = await fetch(apiOrigin + registrationEndpoint + "/handoff", {
-        method: "POST", headers: { Authorization: "Bearer " + session },
-        redirect: "error", cache: "no-store",
-      });
-      if (response.status === 403) {
-        setDiagnostics(undefined);
-        return setState("consent_missing");
-      }
-      if (!response.ok) throw new Error();
-      const { code } = await response.json();
-      if (typeof code !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(code)) throw new Error();
-      setHandoffCode(code);
-    } catch {
-      setState("unavailable");
-    } finally {
-      lock.current = false;
-      setBusy(false);
-    }
   }
 
   if (owner) return <OwnerCheck apiOrigin={apiOrigin} locale={locale} expected={account.current}
@@ -377,17 +365,11 @@ function A2uRegistration({ apiOrigin, language }: { apiOrigin: string; language:
       )}
       {incompletePaymentFound && <p role="status">{diagnosticsLabels.pending}</p>}
       {diagnostics && diagnostics !== "VERIFICATION_ERROR" && diagnostics.consent === "CONSENT_SAVED" &&
-        diagnostics.registration !== "REGISTRATION_COMPLETE" && (
+        diagnostics.registration !== "REGISTRATION_COMPLETE" && state !== "RECIPIENT_IDENTITY_AND_CONSENT_VERIFIED" && (
         <Button type="button" variant="outline" disabled={busy} onClick={() => void complete()}>
           {busy ? labels.checking : state === "wallet_required" ? labels.action : labels.retry}
         </Button>
       )}
-      {diagnostics && diagnostics !== "VERIFICATION_ERROR" && diagnostics.handoffAvailable && (
-        <Button type="button" variant="outline" disabled={busy} onClick={() => void createHandoff()}>
-          {diagnosticsLabels.handoff}
-        </Button>
-      )}
-      {handoffCode && <p role="status" dir="ltr" className="break-all font-mono">{handoffCode}</p>}
     </section>
   );
 }

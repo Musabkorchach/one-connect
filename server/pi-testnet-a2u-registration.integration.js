@@ -1,3 +1,5 @@
+import { auditIdentityRegistrations } from "./a2u-identity-audit.mjs";
+import { createHash } from "node:crypto";
 import { inspect } from "./a2u-registration-atlas.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -54,8 +56,11 @@ test("registration through HTTP, simulated Pi and a dedicated loopback MongoDB",
   const logs=t.mock.method(console,"info",()=>{});
   let failWrite = false;
   let pauseWrites;
-  const proxy = { databaseName:consentDatabase, collection:()=>({
+  const contact=[];
+  const proxy = { databaseName:consentDatabase, collection:name=>({
+    collectionName:name,
     async updateOne(...args) {
+      assert.equal(name,"a2u_testnet_consents");
       if (failWrite) throw Error("simulated write failure");
       if (pauseWrites) await pauseWrites();
       return rows.updateOne(...args);
@@ -63,15 +68,17 @@ test("registration through HTTP, simulated Pi and a dedicated loopback MongoDB",
     createIndex:rows.createIndex.bind(rows),
     findOne(...args){ if(failRead && ++reads===2) throw Error("simulated outage"); return rows.findOne(...args); }
   }) };
-  async function serve(registrationEnabled) {
-    const app = createA2uConsentApp({db:proxy,settings:{registrationEnabled,campaign:registrationCampaign,origin:consentTestnetOrigin},
+  async function serve(registrationEnabled, legacyFixture=false) {
+    const app = createA2uConsentApp({db:proxy,settings:{registrationEnabled,legacyFixture,campaign:registrationCampaign,origin:consentTestnetOrigin},
       verifyFetch:async(url,opts)=>{
+        contact.push(url);
         assert.equal(url,"https://api.minepi.com/v2/me");
         assert.equal(opts.headers.Authorization,"Bearer "+token);
         if(reject) return Response.json({error:"missing_scope"},{status:403});
         return Response.json(changeUid ? {...me,uid:"different"} : me);
       },
       horizonFetch:async url=>{
+        contact.push(url);
         if(externalFailure) throw Error("offline");
         assert.equal(url,"https://api.testnet.minepi.com/accounts/"+wallet);
         return Response.json({account_id:wallet});
@@ -79,14 +86,14 @@ test("registration through HTTP, simulated Pi and a dedicated loopback MongoDB",
     const listener=app.listen(0,"127.0.0.1");
     await once(listener,"listening");
     t.after(()=>listener.close());
-    return async (path,body,session)=>{
+    return async (path,body,session,raw=false)=>{
       const response=await fetch("http://127.0.0.1:"+listener.address().port+path,{
         method:body ? "POST":"GET",headers:{Origin:consentTestnetOrigin,"Content-Type":"application/json",
           ...(session && {Authorization:"Bearer "+session})},body:JSON.stringify(body)});
-      return response.json();
+      return raw ? response : response.json();
     };
   }
-  const first=await serve(false), post=await serve(true);
+  const first=await serve(false), post=await serve(true,true);
   const verify=accessToken=>post("/api/auth/verify",{accessToken,compareWallet:true});
   const submit=async(session,body)=>(await post(registrationEndpoint+"/complete",body,session)).state;
   const run=async(address)=> (await freshRegistration({authenticate:async()=>({
@@ -187,6 +194,191 @@ test("registration through HTTP, simulated Pi and a dedicated loopback MongoDB",
   assert.equal(summary.WALLET_INDEX_MATCH,false);
   assert.equal(summary.a2u_testnet_uid_handoffs,"COLLECTION_MISSING");
   for (const secret of [uid,wallet,token]) assert.ok(!JSON.stringify(summary).includes(secret));
+  // The identity path uses the same HTTP stack, a real isolated collection and a mock /me.
+  me.uid=uid;
+  delete me.wallet_address;
+  const success="RECIPIENT_IDENTITY_AND_CONSENT_VERIFIED";
+  const normal=await serve(true);
+  const checked=async (expected=me.uid,raw=false,receipt)=>normal("/api/auth/verify",{
+    receipt,
+    accessToken:token,compareWallet:true,
+    accountProof:createHash("sha256").update(token+":"+expected).digest("hex"),
+  },undefined,raw);
+  const identity=async (options={})=>normal(registrationEndpoint+"/identity",
+    {accessToken:token,sdkWalletPresence:"missing",...options},(await checked()).sessionToken);
+  const diagnostics=async receipt=>normal(registrationEndpoint+"/diagnostics",undefined,
+    (await checked(me.uid,false,receipt)).sessionToken);
+  contact.length=0;
+  const original=await row();
+  const ledger=db.collection("fixture_historical_holds");
+  const holds=Array.from({length:4},(_,i)=>({_id:i+1,held:true,outcome:i===2?"UNKNOWN":"reserved"}));
+  await ledger.insertMany(holds);
+  await t.test("no implicit upgrade, fresh UID registration without either address",async()=>{
+    assert.equal((await diagnostics()).identityVerified,undefined);
+    me.uid=marker+"no_address";
+    assert.equal((await identity()).state,"consent_missing");
+    await rows.insertOne({_id:{campaign:registrationCampaign,uid:me.uid},appId:consentAppId,consentedAt:new Date()});
+    const result=await identity();
+    assert.equal(result.state,success);
+    assert.deepEqual(result.flags,{
+      IDENTITY_REGISTRATION_VERIFIED:true,CONSENT_VERIFIED:true,RECIPIENT_UID_VERIFIED:true,USERNAME_PERMISSION_GRANTED:true,
+      PAYMENTS_PERMISSION_GRANTED:true,WALLET_PERMISSION_GRANTED:true,WALLET_ADDRESS_AVAILABLE:false,
+      WALLET_NETWORK_VERIFIED:false,WALLET_BINDING_VERIFIED:false,
+      PAYMENT_DESTINATION_VERIFIED:false,EXECUTION_AUTHORIZED:false,
+    });
+    const check=await diagnostics(result.receipt);
+    assert.equal((await diagnostics(result.receipt)).identityVerified,false);
+    assert.equal(check.identityVerified,true);
+    assert.equal(check.registration,"REGISTRATION_INCOMPLETE");
+    const secondRow=await rows.findOne({"_id.uid":me.uid});
+    assert.equal(secondRow.identityRegistrationV1.appId,undefined);
+    assert.equal(secondRow.identityRegistrationV1.network,undefined);
+    assert.equal(secondRow.piScopeEvidence,undefined);
+    assert.equal(secondRow.testnetWalletAddress,undefined);
+    assert.equal(JSON.stringify(secondRow).includes(token),false);
+    me.uid=uid;
+  });
+  await t.test("owner mode never mounts the identity writer",async()=>{
+    const app=createA2uConsentApp({db:proxy,settings:{registrationEnabled:true,ownerMode:true,
+      ownerUid:uid,appId:consentAppId,network:"Pi Testnet",origin:consentTestnetOrigin,campaign:registrationCampaign},
+      verifyFetch:async()=>{throw Error("unexpected");}});
+    const listener=app.listen(0,"127.0.0.1");
+    await once(listener,"listening");
+    try {
+      const r=await fetch("http://127.0.0.1:"+listener.address().port+registrationEndpoint+"/identity",
+        {method:"POST",headers:{Origin:consentTestnetOrigin}});
+      assert.equal(r.status,404);
+    } finally {listener.close();}
+  });
+  await t.test("each denied permission prevents identity success",async()=>{
+    for(const scope of all){
+      me.credentials.scopes=all.filter(x=>x!==scope);
+      const result=await identity();
+      assert.equal(result.state,(scope==="wallet_address"?"wallet":scope)+"_scope_missing");
+      assert.equal(result.flags.EXECUTION_AUTHORIZED,false);
+      assert.equal((await diagnostics()).identityVerified,false);
+    }
+    me.credentials.scopes=all;
+  });
+  await t.test("UID switch, substituted token, replay, and contradictory Pi claims",async()=>{
+    const before=await row();
+    assert.equal((await checked("unexpected",true)).status,403);
+    const session=(await checked()).sessionToken;
+    const endpoint=registrationEndpoint+"/identity";
+    assert.equal((await normal(endpoint,{accessToken:token},(await normal("/api/auth/verify",{accessToken:token,compareWallet:true})).sessionToken)).state,"identity_mismatch");
+    assert.equal((await normal(endpoint,{accessToken:"other"},session)).state,"identity_mismatch");
+    const replay=await normal(endpoint,{accessToken:token},session,true);
+    assert.equal(replay.status,401);
+    for(const [key,value] of [["uid","changed"],["network","other"],["app_id","other"]]){
+      const auth=await checked();
+      me[key]=value;
+      assert.equal((await normal(endpoint,{accessToken:token},auth.sessionToken)).state,"identity_mismatch");
+      delete me[key];me.uid=uid;
+    }
+    assert.deepEqual(await row(),before);
+  });
+  await t.test("wallet disagreement never changes an earlier verified binding",async()=>{
+    me.wallet_address=other;
+    assert.equal((await identity()).state,"wallet_unverified");
+    me.wallet_address=wallet;
+    assert.equal((await identity({sdkWalletPresence:"present",walletMismatch:true})).state,"wallet_unverified");
+    delete me.wallet_address;
+    assert.equal((await row()).testnetWalletAddress,wallet);
+  });
+  await t.test("storage failure, failed readback and retry",async()=>{
+    failWrite=true;
+    assert.equal((await identity()).state,"unavailable");
+    failWrite=false;failRead=true;reads=0;
+    assert.equal((await identity()).state,"unavailable");
+    failRead=false;
+    assert.equal((await identity()).state,success);
+    assert.equal((await identity()).state,success);
+    assert.equal(await rows.countDocuments({"_id.uid":uid}),1);
+  });
+  await t.test("concurrent CAS keeps all prior evidence and never touches holds or payments",async()=>{
+    let count=0,unblock;
+    const gate=new Promise(resolve=>{unblock=resolve;});
+    pauseWrites=async()=>{if(++count===2)unblock();await gate;};
+    const timeout=setTimeout(()=>unblock(),4000);
+    const results=await Promise.all([identity(),identity()]);
+    clearTimeout(timeout);pauseWrites=undefined;
+    assert.equal(count,2);
+    assert.deepEqual(results.map(x=>x.state).sort(),[success,"unavailable"]);
+    const {identityRegistrationV1:latest,identityRegistrationHistoryV1:history,...preserved}=await row();
+    assert.deepEqual(preserved,original);
+    assert.equal(latest.state,success);
+    assert.equal(latest.flags.EXECUTION_AUTHORIZED,false);
+    assert.equal(history.length,5);
+    assert.equal(latest.observations,4);
+    assert.equal(history.reduce((n,e)=>n+(e.observations??1),0)+latest.observations,9);
+    assert.ok(contact.length>0);
+    assert.ok(contact.every(url=>url==="https://api.minepi.com/v2/me"));
+    assert.deepEqual(await ledger.find().sort({_id:1}).toArray(),holds);
+  });
+  await t.test("ordinary registration rejects legacy write, handoff and owner URLs",async()=>{
+    for(const suffix of ["/status","/complete","/handoff","/handoff/redeem","/owner-check"]){
+      const response=await normal(registrationEndpoint+suffix,{accessToken:token},
+        (await checked()).sessionToken,true);
+      assert.equal(response.status,404);
+    }
+    const response=await normal(registrationEndpoint+"/identity",{accessToken:token},undefined,true);
+    assert.equal(response.status,401);
+    assert.equal((await diagnostics()).handoffAvailable,false);
+  });
+  await t.test("no stale confirmation across failure, missing scopes or consent replacement",async()=>{
+    const firstSuccess=await identity();
+    assert.equal((await diagnostics()).identityVerified,false);
+    failWrite=true;
+    assert.equal((await identity()).state,"unavailable");
+    failWrite=false;
+    assert.equal((await diagnostics(firstSuccess.receipt)).identityVerified,false);
+    const secondSuccess=await identity();
+    me.credentials.scopes=["username"];
+    assert.equal((await diagnostics(secondSuccess.receipt)).identityVerified,false);
+    me.credentials.scopes=all;
+    const thirdSuccess=await identity();
+    await rows.updateOne({"_id.uid":uid},{$set:{consentedAt:new Date(1600000000000)}});
+    assert.notEqual((await diagnostics(thirdSuccess.receipt)).identityVerified,true);
+    await rows.updateOne({"_id.uid":uid},{$set:{consentedAt:original.consentedAt}});
+    assert.equal((await diagnostics()).identityVerified,false);
+  });
+  await t.test("explicit claims are preserved and contradictions rejected before session creation",async()=>{
+    me.network="other";
+    assert.equal((await checked(uid,true)).status,403);
+    me.network="Pi Testnet";
+    me.app_id="other";
+    assert.equal((await checked(uid,true)).status,403);
+    me.app_id=consentAppId;
+    assert.equal((await identity()).state,success);
+    const e=(await row()).identityRegistrationV1;
+    assert.equal(e.appId,consentAppId);
+    assert.equal(e.network,"Pi Testnet");
+    delete me.network;
+    delete me.app_id;
+  });
+  await t.test("five-only audit reads both formats without identifiers or updates",async()=>{
+    const ids=[uid,marker+"no_address","missing3","missing4","missing5"];
+    const before=await row();
+    const results=await auditIdentityRegistrations(db,ids);
+    assert.equal(results.length,5);
+    assert.equal(results[0].legacy.payments,"granted");
+    assert.equal(results[0].recordedIdentity.identityMarkedVerified,true);
+    assert.equal(results[0].recordedIdentity.appClaimMatches,true);
+    assert.equal(results[1].recordedIdentity.appClaimMatches,null);
+    assert.equal(results[1].legacy.payments,"unknown");
+    assert.equal(results[2].found,false);
+    for(const value of [...ids,wallet,token])assert.ok(!JSON.stringify(results).includes(value));
+    await assert.rejects(auditIdentityRegistrations(db,ids.slice(0,4)),/INVALID_AUDIT_SCOPE/);
+    assert.deepEqual(await row(),before);
+  });
+  await t.test("full history refuses new transitions without removing evidence",async()=>{
+    const history=Array.from({length:64},(_,i)=>({sequence:i}));
+    await rows.updateOne({"_id.uid":uid},{$set:{identityRegistrationHistoryV1:history}});
+    const full=await row();
+    assert.equal((await identity()).state,"unavailable");
+    assert.deepEqual(await row(),full);
+    assert.equal((await diagnostics()).identityVerified,false);
+  });
   const output=JSON.stringify(logs.mock.calls.map(c=>c.arguments));
   for(const secret of [wallet,other,uid,token]) assert.ok(!output.includes(secret));
 });

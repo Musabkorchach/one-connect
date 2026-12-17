@@ -10,7 +10,7 @@ test("a consented Pi session can issue a code only an authenticated operator can
   const handoffKey = "a".repeat(64);
   const handoffs = new Map();
   const app = createA2uConsentApp({
-    settings: { registrationEnabled: true, campaign: registrationCampaign, origin: consentTestnetOrigin, handoffKey },
+    settings: { legacyFixture: true, registrationEnabled: true, campaign: registrationCampaign, origin: consentTestnetOrigin, handoffKey },
     db: { databaseName: consentDatabase, collection(name) {
       if (name === "a2u_testnet_consents") {
         return { async findOne(filter) {

@@ -31,7 +31,7 @@ test("completion verifies identity but never infers network ownership from accou
   let atlasUnavailable = false;
   let indexCreated = false;
   const app = createA2uConsentApp({
-    settings: { registrationEnabled: true, campaign: registrationCampaign, origin: consentTestnetOrigin },
+    settings: { legacyFixture: true, registrationEnabled: true, campaign: registrationCampaign, origin: consentTestnetOrigin },
     now: () => time,
     db: { databaseName: consentDatabase, collection(name) {
       assert.equal(name, "a2u_testnet_consents");

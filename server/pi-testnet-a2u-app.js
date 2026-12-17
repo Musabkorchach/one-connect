@@ -27,7 +27,7 @@ export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizon
   app.get("/health", (_req, res) => res.sendStatus(200));
   app.use((req, res, next) => {
     res.set("Cache-Control", "no-store");
-    if (!settings.ownerMode && settings.registrationEnabled && settings.handoffKey && req.method === "POST" &&
+    if (settings.legacyFixture === true && !settings.uri && !settings.ownerMode && settings.registrationEnabled && settings.handoffKey && req.method === "POST" &&
         req.path === registrationEndpoint + "/handoff/redeem" && !req.get("Origin")) return next();
     if (req.get("Origin") !== settings.origin) return res.sendStatus(403);
     next();
@@ -51,15 +51,26 @@ export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizon
       if (!response.ok) return res.sendStatus(503);
       const identity = await response.json();
       const { uid, wallet_address } = identity;
-      if (settings.ownerMode && (uid !== settings.ownerUid ||
-          (identity.app_id !== undefined && identity.app_id !== settings.appId) ||
-          (identity.network !== undefined && identity.network !== settings.network))) return res.sendStatus(403);
+      if ((identity.app_id !== undefined && identity.app_id !== consentAppId) ||
+           (identity.network !== undefined && identity.network !== "Pi Testnet")) return res.sendStatus(403);
+      if (settings.ownerMode && uid !== settings.ownerUid) return res.sendStatus(403);
       if (typeof uid !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) return res.sendStatus(401);
       const sessionToken = randomBytes(32).toString("hex");
       const digest = value => createHash("sha256").update(value).digest("hex");
       const walletDigest = settings.registrationEnabled && req.body.compareWallet === true &&
         typeof wallet_address === "string" && wallet_address ? digest(sessionToken + wallet_address) : undefined;
-      sessions.set(sessionToken, { uid, ownerCheck: settings.ownerMode && req.body.compareWallet === true, tokenDigest: digest(accessToken), walletDigest, expiresAt: now() + 60000 });
+      const accountChecked = req.body.accountProof !== undefined;
+      if (accountChecked && req.body.accountProof !== digest(accessToken + ":" + uid))
+        return res.sendStatus(403);
+      sessions.set(sessionToken, {
+        uid, accountChecked,
+        scopes: Array.isArray(identity.credentials?.scopes) &&
+          identity.credentials.scopes.every(scope => typeof scope === "string") ? identity.credentials.scopes : [],
+        receipt: typeof req.body.receipt === "string" ? req.body.receipt : undefined,
+        compareWallet: req.body.compareWallet === true,
+        ownerCheck: settings.ownerMode && req.body.compareWallet === true,
+        tokenDigest: digest(accessToken), walletDigest, expiresAt: now() + 60000,
+      });
       setTimeout(() => sessions.delete(sessionToken), 60000).unref();
       res.json({ sessionToken, walletDigest, ...(settings.ownerMode && { ownerReadOnly: true }) });
     } catch {
@@ -75,7 +86,12 @@ export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizon
     if (!session) return res.sendStatus(401);
     sessions.delete(token);
     if (session.expiresAt <= now()) return res.sendStatus(401);
-    req.user = { verifiedPiUid: session.uid, ownerCheck: session.ownerCheck, tokenDigest: session.tokenDigest, walletDigest: session.walletDigest, sessionNonce: token };
+    req.user = {
+      accountChecked: session.accountChecked, compareWallet: session.compareWallet,
+      verifiedPiUid: session.uid, ownerCheck: session.ownerCheck, scopes: session.scopes,
+      receipt: session.receipt, tokenDigest: session.tokenDigest,
+      walletDigest: session.walletDigest, sessionNonce: token,
+    };
     next();
   }
 
