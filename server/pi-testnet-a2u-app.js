@@ -6,7 +6,13 @@ import { registerA2uRegistration } from "./pi-testnet-a2u-registration.js";
 import { registrationEndpoint, consentAppId, consentTestnetOrigin } from "../lib/pi-testnet-a2u-consent.mjs";
 
 export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizonFetch = fetch, now = Date.now }) {
-  if (settings.ownerMode && (!settings.registrationEnabled || settings.appId !== consentAppId ||
+  settings = Object.freeze({ ...settings });
+  if (settings.ownerPilot !== undefined && typeof settings.ownerPilot !== "boolean")
+    throw new Error("Invalid pilot mode.");
+  if (settings.ownerPilot && (settings.ownerMode || settings.legacyFixture || settings.handoffKey !== undefined))
+    throw new Error("Conflicting pilot settings.");
+  const ownerOnly = settings.ownerMode || settings.ownerPilot;
+  if (ownerOnly && (!settings.registrationEnabled || settings.appId !== consentAppId ||
       settings.network !== "Pi Testnet" || settings.origin !== consentTestnetOrigin ||
       typeof settings.ownerUid !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(settings.ownerUid))) {
     throw new Error("Owner diagnostics unavailable.");
@@ -53,7 +59,7 @@ export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizon
       const { uid, wallet_address } = identity;
       if ((identity.app_id !== undefined && identity.app_id !== consentAppId) ||
            (identity.network !== undefined && identity.network !== "Pi Testnet")) return res.sendStatus(403);
-      if (settings.ownerMode && uid !== settings.ownerUid) return res.sendStatus(403);
+      if (ownerOnly && uid !== settings.ownerUid) return res.sendStatus(403);
       if (typeof uid !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) return res.sendStatus(401);
       const sessionToken = randomBytes(32).toString("hex");
       const digest = value => createHash("sha256").update(value).digest("hex");
@@ -85,6 +91,7 @@ export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizon
     const session = sessions.get(token);
     if (!session) return res.sendStatus(401);
     sessions.delete(token);
+    if (ownerOnly && session.uid !== settings.ownerUid) return res.sendStatus(403);
     if (session.expiresAt <= now()) return res.sendStatus(401);
     req.user = {
       accountChecked: session.accountChecked, compareWallet: session.compareWallet,

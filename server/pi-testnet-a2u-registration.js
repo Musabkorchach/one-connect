@@ -34,12 +34,19 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
 
 
   function consentFilter(uid) {
+    if (settings.ownerPilot && uid !== settings.ownerUid) throw new Error("Owner required.");
+    // Match the exact consent key created by registerA2uConsent, including field order.
+    if (settings.ownerPilot) return {
+      _id: { campaign: registrationCampaign, uid: settings.ownerUid },
+      appId: consentAppId, consentedAt: { $type: "date" },
+    };
     return { "_id.campaign": registrationCampaign, "_id.uid": uid, appId: consentAppId,
       consentedAt: { $type: "date" } };
   }
 
   async function readConsent(filter) {
     return consents.findOne(filter, {
+      ...(settings.ownerPilot && { collation: { locale: "simple" } }),
       projection: { identityRegistrationV1: 1, consentedAt: 1, [walletField]: 1, piScopeEvidence: 1, testnetWalletRegisteredAt: 1,
         walletVerificationStatus: 1, walletVerificationSource: 1, registrationCompletedAt: 1,
         registrationReason: 1, registrationAttempt: 1 }, readConcern: { level: "majority" }, maxTimeMS: 5000,
@@ -112,7 +119,7 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
 
   // This namespace must never populate the scope/address fields consumed by payment runners.
   // Only legacy regression fixtures supply this option. Deployed settings always have a URI.
-  const legacyFixture = settings.legacyFixture === true && !settings.uri;
+  const legacyFixture = !settings.ownerPilot && settings.legacyFixture === true && !settings.uri;
   const confirmations = new Map();
   const identityState = "RECIPIENT_IDENTITY_AND_CONSENT_VERIFIED";
   function savedIdentity(row) {
@@ -138,6 +145,7 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
   app.post(registrationEndpoint + "/identity", authenticateSession, parseBody, async (req, res) => {
     const fail = (code, state = "unavailable") => res.status(code).json({ state });
     const { verifiedPiUid: uid, tokenDigest, compareWallet, sessionNonce, walletDigest } = req.user;
+    if (settings.ownerPilot && uid !== settings.ownerUid) return fail(403, "identity_mismatch");
     confirmations.delete(uid);
     const token = req.body?.accessToken;
     if (!req.user.accountChecked || !compareWallet || typeof token !== "string" || !/^[!-~]{1,3900}$/.test(token) ||
@@ -209,10 +217,14 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
         ...(archive && { "identityRegistrationHistoryV1.63": { $exists: false } }),
         identityRegistrationV1: previous === undefined ? { $exists: false } : previous,
         [walletField]: row[walletField] === undefined ? { $exists: false } : row[walletField] };
+      // Fixed field allowlist, no request-supplied update operators or insert fallback.
       const write = await consents.updateOne(match, {
         $set: { identityRegistrationV1: evidence },
         ...(archive && { $push: { identityRegistrationHistoryV1: previous } }),
-      }, { writeConcern: { w: "majority" } });
+      }, {
+        ...(settings.ownerPilot && { collation: { locale: "simple" } }),
+        upsert: false, writeConcern: { w: "majority" },
+      });
       if (!write.acknowledged || write.matchedCount !== 1) return fail(409);
       const saved = savedIdentity(await readConsent(filter));
       if (!isDeepStrictEqual(saved, evidence)) return fail(409);
