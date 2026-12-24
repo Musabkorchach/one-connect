@@ -42,3 +42,28 @@ test("standalone lookup requests no scopes, transmits only a token and displays 
   await check.onclick();
   assert.equal(calls.length,6);
 });
+
+test("only the IDENTIFY branch preview serves the standalone page before the app shell", async () => {
+  const { default: config } = await import("../next.config.mjs");
+  const branch = "feat/a2u-restricted-multi-recipient-pilot";
+  const saved = [process.env.VERCEL_ENV, process.env.VERCEL_GIT_COMMIT_REF];
+  try {
+    for (const [env, ref, enabled] of [
+      ["preview", branch, true], ["production", branch, false], ["development", branch, false],
+      ["preview", "develop", false], ["preview", "main", false],
+      ["preview", "fix/a2u-uid-based-registration", false], ["preview", "", false],
+    ]) {
+      process.env.VERCEL_ENV = env;
+      process.env.VERCEL_GIT_COMMIT_REF = ref;
+      assert.deepEqual(await config.rewrites(), {
+        beforeFiles: enabled ? [{ source: "/", destination: "/identify-recipient.html" }] : [],
+        afterFiles: [], fallback: [],
+      });
+    }
+  } finally {
+    for (const [i, key] of ["VERCEL_ENV", "VERCEL_GIT_COMMIT_REF"].entries()) {
+      if (saved[i] === undefined) delete process.env[key];
+      else process.env[key] = saved[i];
+    }
+  }
+});
