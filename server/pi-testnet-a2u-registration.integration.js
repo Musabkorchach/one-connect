@@ -493,6 +493,177 @@ test("registration through HTTP, simulated Pi and a dedicated loopback MongoDB",
       assert.deepEqual(await ledger.find().sort({_id:1}).toArray(),holds);
       assert.ok(contact.length && contact.every(url=>url==="https://api.minepi.com/v2/me"));
     });
+    const original = [owner, ...[2,3,4,5].map(i => marker+"member"+i)];
+    const [, excluded, a, b, c] = original;
+    const replacement = marker+"replacement";
+    const identify = {mode:"IDENTIFY", original, owner};
+    const roster = {...identify, mode:"REGISTER", excluded, approved:[a,b,c,replacement], replacement};
+    const restricted = (policy, extra={}) => a2uConsentSettings({
+      ...config, OWNER_IDENTITY_PILOT_MODE:"0", OWNER_DIAGNOSTIC_UID:undefined,
+      A2U_RESTRICTED_PILOT:JSON.stringify(policy), ...extra,
+    });
+    const savedOwner = await ownerRow();
+    const key = id => ({campaign:registrationCampaign, uid:id});
+    const lookup = id => rows.findOne({_id:key(id)});
+    const existing = id => ({...structuredClone(baseline), _id:key(id)});
+    await rows.insertMany([excluded,a,b,c].map(existing));
+    const savedExcluded = await lookup(excluded);
+    const snapshot = () => rows.find().sort({_id:1}).toArray();
+    const verify = "/api/auth/verify";
+    const identifyPath = registrationEndpoint+"/identify";
+    const identityPath = registrationEndpoint+"/identity";
+    const login = (api, id=me.uid, receipt) => api(verify, {
+      accessToken:token, compareWallet:true, receipt,
+      accountProof:createHash("sha256").update(token+":"+id).digest("hex"),
+    },undefined,true);
+    await t.test("restricted configuration fails closed for missing, mixed and ambiguous rosters",()=>{
+      for (const change of [{mode:"other"},{original:[owner,a,b,c]},{original:[owner,a,b,c,c]},
+        {excluded:undefined},{excluded:owner},{excluded:"stranger"},{owner:a},{approved:[]},
+        {approved:[excluded]},{approved:[owner]},{approved:[a,a]},{approved:["other"]},
+        {approved:[replacement],replacement:undefined},{replacement:excluded},{approved:[{}]}])
+        assert.throws(()=>restricted({...roster,...change}));
+      for (const extra of [{OWNER_DIAGNOSTIC_MODE:"1"},{OWNER_IDENTITY_PILOT_MODE:"1"},
+        {OWNER_DIAGNOSTIC_UID:owner},{ONECONNECT_A2U_UID_HANDOFF_KEY:"bad"},
+        {A2U_RESTRICTED_PILOT:"{"},{ONECONNECT_A2U_REGISTRATION_COMPLETION:"0"}])
+        assert.throws(()=>restricted(roster,extra));
+      assert.throws(()=>createA2uConsentApp({db:proxy,settings:restricted(undefined)}));
+    });
+    me.app_id=consentAppId;
+    await t.test("identify returns only the original reference number, no registration or session",async()=>{
+      const before=await snapshot();
+      const api=await serve(true,false,restricted(identify));
+      for(const id of [b,owner,c,excluded,a]){
+        me.uid=id;
+        assert.deepEqual(await api(identifyPath,{accessToken:token}),{recipient:original.indexOf(id)+1});
+      }
+      assert.equal((await api(identifyPath,{accessToken:token,uid:a},undefined,true)).status,400);
+      for(const path of [verify,identityPath,consentEndpoint])
+        assert.equal((await api(path,{accessToken:token},undefined,true)).status,404);
+      me.uid=replacement;
+      assert.equal((await api(identifyPath,{accessToken:token},undefined,true)).status,403);
+      me.uid=a;
+      delete me.app_id;
+      assert.equal((await api(identifyPath,{accessToken:token},undefined,true)).status,403);
+      me.app_id=consentAppId;
+      assert.deepEqual(await snapshot(),before);
+    });
+    const api=await serve(true,false,restricted(roster));
+    const ticket=async receipt=>{
+      const response=await login(api,me.uid,receipt);
+      assert.equal(response.status,200);
+      return (await response.json()).sessionToken;
+    };
+    const write=(session,extra={})=>api(identityPath,{accessToken:token,sdkWalletPresence:"missing",...extra},session,true);
+    await t.test("owner, excluded, outsider and non-enabled member cannot register",async()=>{
+      for(const id of [owner,excluded,"outside",a.toUpperCase()]){
+        me.uid=id;
+        assert.equal((await login(api)).status,403);
+      }
+      me.uid=a;
+      const subset=await serve(true,false,restricted({...roster,approved:[b]}));
+      assert.equal((await login(subset)).status,403);
+      assert.equal((await write(await ticket(),{uid:b})).status,403);
+      for(const path of [identifyPath,consentEndpoint,...["/complete","/handoff","/handoff/redeem","/status","/owner-check"].map(x=>registrationEndpoint+x)])
+        assert.equal((await api(path,{accessToken:token},await ticket(),true)).status,404);
+    });
+    await t.test("an approved replacement without existing consent cannot create one",async()=>{
+      me.uid=replacement;
+      assert.equal((await write(await ticket())).status,403);
+      assert.equal(await lookup(replacement),null);
+      for(const override of [{appId:"foreign"},{appId:[consentAppId]},{consentedAt:null},{consentedAt:new Date(Date.now()+600000)}]){
+        await rows.insertOne({...existing(replacement),...override});
+        assert.equal((await write(await ticket())).status,403);
+        assert.equal((await lookup(replacement)).identityRegistrationV1,undefined);
+        await rows.deleteOne({_id:key(replacement)});
+      }
+      await rows.insertOne(existing(replacement)); // independent fixture, never via registration
+    });
+    await t.test("session substitution, replay, account switch and conflicting claims",async()=>{
+      const before=await snapshot();
+      me.uid=a;
+      assert.equal((await login(api,b)).status,403);
+      const old=await ticket();
+      me.uid=b;
+      assert.equal((await write(old)).status,403);
+      me.uid=a;
+      assert.equal((await write(old)).status,401);
+      assert.equal((await write(await ticket(),{accessToken:"other"})).status,403);
+      for(const change of [{app_id:undefined},{app_id:"wrong"},{network:"not-testnet"}]){
+        const session=await ticket();
+        Object.assign(me,change);
+        assert.equal((await login(api)).status,403);
+        assert.equal((await write(session)).status,403);
+        me.app_id=consentAppId;
+        delete me.network;
+      }
+      assert.deepEqual(await snapshot(),before);
+    });
+    await t.test("each recipient updates only their own record and confirms without a wallet",async()=>{
+      for(const id of roster.approved){
+        me.uid=id;
+        const before=(await snapshot()).filter(x=>x._id.uid!==id);
+        const response=await write(await ticket());
+        assert.equal(response.status,200);
+        const result=await response.json();
+        assert.equal(result.state,success);
+        assert.equal(result.flags.EXECUTION_AUTHORIZED,false);
+        assert.equal(result.flags.PAYMENT_DESTINATION_VERIFIED,false);
+        const diag=await api(registrationEndpoint+"/diagnostics",undefined,await ticket(result.receipt));
+        assert.equal(diag.identityVerified,true);
+        const {identityRegistrationV1,...preserved}=await lookup(id);
+        assert.equal(identityRegistrationV1.appId,consentAppId);
+        assert.deepEqual(preserved,existing(id));
+        assert.deepEqual((await snapshot()).filter(x=>x._id.uid!==id),before);
+      }
+    });
+    await t.test("missing grants on either check cannot overwrite success or reuse confirmation",async()=>{
+      me.uid=a;
+      const receipt=(await (await write(await ticket())).json()).receipt;
+      const before=await lookup(a);
+      for(const scope of all){
+        const full=await ticket();
+        me.credentials.scopes=all.filter(x=>x!==scope);
+        assert.equal((await write(full)).status,422);
+        const limited=await ticket();
+        me.credentials.scopes=all;
+        assert.equal((await write(limited)).status,422);
+      }
+      assert.equal((await api(registrationEndpoint+"/diagnostics",undefined,await ticket(receipt))).identityVerified,false);
+      assert.deepEqual(await lookup(a),before);
+    });
+    await t.test("a forged UID on a later authenticated attempt invalidates the previous receipt", async()=>{
+      me.uid=b;
+      const receipt=(await (await write(await ticket())).json()).receipt;
+      assert.match(receipt,/^[a-f0-9]{48}$/);
+      const before=await lookup(b);
+      assert.equal((await write(await ticket(),{uid:owner})).status,403);
+      assert.equal((await api(registrationEndpoint+"/diagnostics",undefined,await ticket(receipt))).identityVerified,false);
+      assert.deepEqual(await lookup(b),before);
+    });
+    await t.test("concurrent repeats use conditional update, preserve owner, exclusion and holds",async()=>{
+      me.uid=a;
+      const before=await lookup(a);
+      const s1=await ticket(), s2=await ticket();
+      let release, started;
+      const barrier=new Promise(resolve=>{release=resolve;});
+      const entering=new Promise(resolve=>{started=resolve;});
+      pauseWrites=async()=>{started();await barrier;};
+      const timeout=setTimeout(release,3000);
+      const first=write(s1);
+      try {
+        await Promise.race([entering,first]);
+        assert.equal((await write(s2)).status,409);
+      }finally{clearTimeout(timeout);release();pauseWrites=undefined;}
+      assert.equal((await first).status,200);
+      const after=await lookup(a);
+      assert.equal(after.identityRegistrationV1.observations,before.identityRegistrationV1.observations+1);
+      assert.equal(after.identityRegistrationHistoryV1,undefined);
+      assert.deepEqual(await ownerRow(),savedOwner);
+      assert.deepEqual(await lookup(excluded),savedExcluded);
+      assert.deepEqual(await ledger.find().sort({_id:1}).toArray(),holds);
+      assert.ok(contact.every(url=>url==="https://api.minepi.com/v2/me"));
+    });
+
   }
   const output=JSON.stringify(logs.mock.calls.map(c=>c.arguments));
   for(const secret of [wallet,other,uid,token]) assert.ok(!output.includes(secret));

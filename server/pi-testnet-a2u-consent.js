@@ -2,8 +2,35 @@ import { consentAppId, consentEndpoint, consentTestnetOrigin, registrationCampai
 
 export const consentDatabase = "oneconnect_a2u_consent_testnet";
 
+// Original positions come from the trusted five-person reference, never MongoDB order.
+// A roster is immutable for the lifetime of the process. Drain before changing it.
+function restrictedPolicy(env) {
+  const invalid = () => { throw new Error("Invalid restricted pilot configuration."); };
+  if (env.OWNER_DIAGNOSTIC_MODE !== "0" || env.OWNER_IDENTITY_PILOT_MODE !== "0" ||
+      env.OWNER_DIAGNOSTIC_UID !== undefined || env.OWNER_DIAGNOSTIC_NETWORK !== "Pi Testnet" ||
+      env.ONECONNECT_A2U_REGISTRATION_COMPLETION !== "1" || env.ONECONNECT_A2U_UID_HANDOFF_KEY !== undefined)
+    invalid();
+  let config;
+  try { config = JSON.parse(env.A2U_RESTRICTED_PILOT); } catch { invalid(); }
+  if (!config || typeof config !== "object") invalid();
+  const { mode, original, owner, excluded, approved, replacement } = config;
+  const valid = id => typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
+  if (!Array.isArray(original) || original.length !== 5 || !original.every(valid) ||
+      new Set(original).size !== 5 || original[0] !== owner) invalid();
+  if (mode === "IDENTIFY" && Object.keys(config).length === 3)
+    return Object.freeze({ mode, number: uid => original.indexOf(uid) + 1 });
+  if (mode !== "REGISTER" || !original.includes(excluded) || excluded === owner ||
+      !Array.isArray(approved) || !approved.length || approved.length > 4 ||
+      new Set(approved).size !== approved.length ||
+      (replacement !== undefined && (!valid(replacement) || original.includes(replacement))) ||
+      !approved.every(id => valid(id) && id !== owner && id !== excluded &&
+        (original.includes(id) || id === replacement))) invalid();
+  return Object.freeze({ mode, permits: uid => approved.includes(uid) });
+}
+
 export function a2uConsentSettings(env) {
   if (env.ONECONNECT_DEPLOYMENT !== "a2u-consent-testnet") return null;
+  const pilot = env.A2U_RESTRICTED_PILOT === undefined ? undefined : restrictedPolicy(env);
   const uri = env.ONECONNECT_A2U_CONSENT_MONGODB_URI;
   const campaign = env.ONECONNECT_A2U_CONSENT_CAMPAIGN;
   const registrationEnabled = env.ONECONNECT_A2U_REGISTRATION_COMPLETION === "1";
@@ -27,7 +54,7 @@ export function a2uConsentSettings(env) {
       (handoffKey !== undefined && (!registrationEnabled || !/^[a-f0-9]{64}$/.test(handoffKey)))) {
     throw new Error("A2U consent requires a dedicated Testnet campaign and database.");
   }
-  return { uri, campaign, database: consentDatabase, origin: consentTestnetOrigin, registrationEnabled, handoffKey,
+  return { ...(pilot && { pilot }), uri, campaign, database: consentDatabase, origin: consentTestnetOrigin, registrationEnabled, handoffKey,
     ...((ownerMode || ownerPilot) && { ownerMode, ownerPilot, ownerUid: env.OWNER_DIAGNOSTIC_UID, network: env.OWNER_DIAGNOSTIC_NETWORK,
       appId: env.ONECONNECT_A2U_CONSENT_APP_ID }) };
 }

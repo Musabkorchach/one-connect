@@ -26,18 +26,22 @@ function scopeStatus(scopes, scope) {
 const handoffDurationMs = 5 * 60 * 1000;
 const hashCode = (code) => createHash("sha256").update(code).digest("hex");
 
-export function registerA2uRegistration({ app, settings, db, parseBody, authenticateSession, verifyFetch, horizonFetch }) {
+export function registerA2uRegistration({ app, settings, db, parseBody, authenticateSession, verifyFetch, horizonFetch, now = Date.now }) {
   if (settings.campaign !== registrationCampaign || db.databaseName !== consentDatabase) {
     throw new Error("Invalid database or campaign for Testnet registration.");
   }
   const consents = db.collection("a2u_testnet_consents");
 
 
+  const { pilot } = settings;
+  const exact = Boolean(settings.ownerPilot || pilot);
   function consentFilter(uid) {
+    if (pilot && !pilot.permits(uid)) throw new Error("Recipient denied.");
     if (settings.ownerPilot && uid !== settings.ownerUid) throw new Error("Owner required.");
     // Match the exact consent key created by registerA2uConsent, including field order.
-    if (settings.ownerPilot) return {
-      _id: { campaign: registrationCampaign, uid: settings.ownerUid },
+    if (exact) return {
+      _id: { campaign: registrationCampaign, uid },
+      ...(pilot && { $expr: { $eq: ["$appId", consentAppId] } }),
       appId: consentAppId, consentedAt: { $type: "date" },
     };
     return { "_id.campaign": registrationCampaign, "_id.uid": uid, appId: consentAppId,
@@ -46,7 +50,7 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
 
   async function readConsent(filter) {
     return consents.findOne(filter, {
-      ...(settings.ownerPilot && { collation: { locale: "simple" } }),
+      ...(exact && { collation: { locale: "simple" } }),
       projection: { identityRegistrationV1: 1, consentedAt: 1, [walletField]: 1, piScopeEvidence: 1, testnetWalletRegisteredAt: 1,
         walletVerificationStatus: 1, walletVerificationSource: 1, registrationCompletedAt: 1,
         registrationReason: 1, registrationAttempt: 1 }, readConcern: { level: "majority" }, maxTimeMS: 5000,
@@ -121,6 +125,8 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
   // Only legacy regression fixtures supply this option. Deployed settings always have a URI.
   const legacyFixture = !settings.ownerPilot && settings.legacyFixture === true && !settings.uri;
   const confirmations = new Map();
+  // One fixed-roster instance. Reject overlapping submissions for the same UID.
+  const submitting = new Set();
   const identityState = "RECIPIENT_IDENTITY_AND_CONSENT_VERIFIED";
   function savedIdentity(row) {
     const e = row?.identityRegistrationV1;
@@ -146,11 +152,15 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
     const fail = (code, state = "unavailable") => res.status(code).json({ state });
     const { verifiedPiUid: uid, tokenDigest, compareWallet, sessionNonce, walletDigest } = req.user;
     if (settings.ownerPilot && uid !== settings.ownerUid) return fail(403, "identity_mismatch");
+    if (pilot && submitting.has(uid)) return fail(409);
     confirmations.delete(uid);
+    if (pilot && (!pilot.permits(uid) || Object.hasOwn(req.body ?? {}, "uid") || Object.keys(req.query).length))
+      return fail(403, "identity_mismatch");
     const token = req.body?.accessToken;
     if (!req.user.accountChecked || !compareWallet || typeof token !== "string" || !/^[!-~]{1,3900}$/.test(token) ||
         hashCode(token) !== tokenDigest) return fail(403, "identity_mismatch");
     if (settings.origin !== consentTestnetOrigin) return fail(403, "identity_mismatch");
+    if (pilot) submitting.add(uid);
     try {
       const filter = consentFilter(uid);
       const row = await readConsent(filter);
@@ -162,7 +172,7 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
       if (!response.ok) return [401,403].includes(response.status)
         ? fail(403, "identity_mismatch") : fail(503);
       const me = await response.json();
-      if (me?.uid !== uid || (me.app_id !== undefined && me.app_id !== consentAppId) ||
+      if (me?.uid !== uid || ((pilot || me.app_id !== undefined) && me.app_id !== consentAppId) ||
           (me.network !== undefined && me.network !== "Pi Testnet")) return fail(403, "identity_mismatch");
       const scopes = grantedScopes(me);
       if (!scopes) return fail(422, "scopes_unverified");
@@ -197,6 +207,7 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
         appClaimPresent: me.app_id !== undefined, networkClaimPresent: me.network !== undefined,
         walletPresence: presence(wallet), sdkPresence: sdk, state, flags,
       };
+      if (pilot && state !== identityState) return fail(422, state);
       const previous = row.identityRegistrationV1;
       // Collapse consecutive equivalent observations. Preserve the first and most recent
       // attempt, count, and every transition. Never evict a prior entry at capacity.
@@ -218,11 +229,12 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
         identityRegistrationV1: previous === undefined ? { $exists: false } : previous,
         [walletField]: row[walletField] === undefined ? { $exists: false } : row[walletField] };
       // Fixed field allowlist, no request-supplied update operators or insert fallback.
+      if (pilot && req.user.expiresAt <= now()) return fail(401);
       const write = await consents.updateOne(match, {
         $set: { identityRegistrationV1: evidence },
         ...(archive && { $push: { identityRegistrationHistoryV1: previous } }),
       }, {
-        ...(settings.ownerPilot && { collation: { locale: "simple" } }),
+        ...(exact && { collation: { locale: "simple" } }),
         upsert: false, writeConcern: { w: "majority" },
       });
       if (!write.acknowledged || write.matchedCount !== 1) return fail(409);
@@ -238,6 +250,7 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
       }, 60000).unref();
       return res.json({ state, flags, receipt });
     } catch { return fail(503); }
+    finally { if (pilot) submitting.delete(uid); }
   });
 
   app.get(registrationEndpoint + "/diagnostics", authenticateSession, async (req, res) => {

@@ -11,6 +11,13 @@ export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizon
     throw new Error("Invalid pilot mode.");
   if (settings.ownerPilot && (settings.ownerMode || settings.legacyFixture || settings.handoffKey !== undefined))
     throw new Error("Conflicting pilot settings.");
+  const { pilot } = settings;
+  // Never mount public consent/registration if a deployed pilot loses its configuration.
+  if (settings.uri && !pilot && !settings.ownerMode && !settings.ownerPilot)
+    throw new Error("Restricted registration mode required.");
+  if (pilot && (settings.ownerMode || settings.ownerPilot || settings.legacyFixture ||
+      settings.handoffKey !== undefined || !settings.registrationEnabled || settings.origin !== consentTestnetOrigin ||
+      !["REGISTER", "IDENTIFY"].includes(pilot.mode))) throw new Error("Invalid restricted mode.");
   const ownerOnly = settings.ownerMode || settings.ownerPilot;
   if (ownerOnly && (!settings.registrationEnabled || settings.appId !== consentAppId ||
       settings.network !== "Pi Testnet" || settings.origin !== consentTestnetOrigin ||
@@ -44,7 +51,10 @@ export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizon
     allowedHeaders: ["Content-Type", "Authorization"],
   }));
 
-  app.post("/api/auth/verify", parseBody, async (req, res) => {
+  const identify = pilot?.mode === "IDENTIFY";
+  app.post(identify ? registrationEndpoint + "/identify" : "/api/auth/verify", parseBody, async (req, res) => {
+    if (pilot && (Object.keys(req.query).length || Object.hasOwn(req.body ?? {}, "uid") ||
+        (identify && Object.keys(req.body ?? {}).length !== 1))) return res.sendStatus(400);
     const accessToken = req.body?.accessToken;
     if (typeof accessToken !== "string" || !accessToken) return res.sendStatus(400);
     try {
@@ -57,10 +67,15 @@ export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizon
       if (!response.ok) return res.sendStatus(503);
       const identity = await response.json();
       const { uid, wallet_address } = identity;
-      if ((identity.app_id !== undefined && identity.app_id !== consentAppId) ||
+      if (((pilot || identity.app_id !== undefined) && identity.app_id !== consentAppId) ||
            (identity.network !== undefined && identity.network !== "Pi Testnet")) return res.sendStatus(403);
       if (ownerOnly && uid !== settings.ownerUid) return res.sendStatus(403);
       if (typeof uid !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) return res.sendStatus(401);
+      if (identify) {
+        const recipient = pilot.number(uid);
+        return recipient ? res.json({ recipient }) : res.sendStatus(403);
+      }
+      if (pilot && !pilot.permits(uid)) return res.sendStatus(403);
       const sessionToken = randomBytes(32).toString("hex");
       const digest = value => createHash("sha256").update(value).digest("hex");
       const walletDigest = settings.registrationEnabled && req.body.compareWallet === true &&
@@ -91,10 +106,11 @@ export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizon
     const session = sessions.get(token);
     if (!session) return res.sendStatus(401);
     sessions.delete(token);
+    if (pilot && !pilot.permits(session.uid)) return res.sendStatus(403);
     if (ownerOnly && session.uid !== settings.ownerUid) return res.sendStatus(403);
     if (session.expiresAt <= now()) return res.sendStatus(401);
     req.user = {
-      accountChecked: session.accountChecked, compareWallet: session.compareWallet,
+      expiresAt: session.expiresAt, accountChecked: session.accountChecked, compareWallet: session.compareWallet,
       verifiedPiUid: session.uid, ownerCheck: session.ownerCheck, scopes: session.scopes,
       receipt: session.receipt, tokenDigest: session.tokenDigest,
       walletDigest: session.walletDigest, sessionNonce: token,
@@ -102,7 +118,8 @@ export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizon
     next();
   }
 
-  const routes = { app, settings, db, parseBody, authenticateSession };
+  if (identify) return app;
+  const routes = { now, app, settings, db, parseBody, authenticateSession };
   if (settings.registrationEnabled) {
     registerA2uRegistration({ ...routes, verifyFetch, horizonFetch });
   } else {
