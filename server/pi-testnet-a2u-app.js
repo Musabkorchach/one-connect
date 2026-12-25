@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { registerReplacement } from "./a2u-replacement.js";
 import express from "express";
 import cors from "cors";
 import { registerA2uConsent } from "./pi-testnet-a2u-consent.js";
@@ -52,6 +53,7 @@ export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizon
   }));
 
   const identify = pilot?.mode === "IDENTIFY";
+  const replacement = settings.inviteKeys && registerReplacement({app,db,settings,verifyFetch,parseBody,now});
   app.post(identify ? registrationEndpoint + "/identify" : "/api/auth/verify", parseBody, async (req, res) => {
     if (pilot && (Object.keys(req.query).length || Object.hasOwn(req.body ?? {}, "uid") ||
         (identify && Object.keys(req.body ?? {}).length !== 1))) return res.sendStatus(400);
@@ -75,7 +77,8 @@ export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizon
         const recipient = pilot.number(uid);
         return recipient ? res.json({ recipient }) : res.sendStatus(403);
       }
-      if (pilot && !pilot.permits(uid)) return res.sendStatus(403);
+      const grant = pilot && !pilot.permits(uid) ? await replacement?.(uid) : undefined;
+      if (pilot && !pilot.permits(uid) && !grant) return res.sendStatus(403);
       const sessionToken = randomBytes(32).toString("hex");
       const digest = value => createHash("sha256").update(value).digest("hex");
       const walletDigest = settings.registrationEnabled && req.body.compareWallet === true &&
@@ -84,7 +87,7 @@ export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizon
       if (accountChecked && req.body.accountProof !== digest(accessToken + ":" + uid))
         return res.sendStatus(403);
       sessions.set(sessionToken, {
-        uid, accountChecked,
+        uid, accountChecked, grant,
         scopes: Array.isArray(identity.credentials?.scopes) &&
           identity.credentials.scopes.every(scope => typeof scope === "string") ? identity.credentials.scopes : [],
         receipt: typeof req.body.receipt === "string" ? req.body.receipt : undefined,
@@ -99,18 +102,24 @@ export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizon
     }
   });
 
-  function authenticateSession(req, res, next) {
+  async function authenticateSession(req, res, next) {
     const authorization = req.get("Authorization");
     if (!authorization?.startsWith("Bearer ")) return res.sendStatus(401);
     const token = authorization.slice(7);
     const session = sessions.get(token);
     if (!session) return res.sendStatus(401);
     sessions.delete(token);
-    if (pilot && !pilot.permits(session.uid)) return res.sendStatus(403);
+    if (pilot && !pilot.permits(session.uid)) {
+      try {
+        const grant = session.grant && await replacement?.(session.uid);
+        if (!grant || grant.invitationConsentV1.approval !== session.grant.invitationConsentV1.approval)
+          return res.sendStatus(403);
+      } catch { return res.sendStatus(503); }
+    }
     if (ownerOnly && session.uid !== settings.ownerUid) return res.sendStatus(403);
     if (session.expiresAt <= now()) return res.sendStatus(401);
     req.user = {
-      expiresAt: session.expiresAt, accountChecked: session.accountChecked, compareWallet: session.compareWallet,
+      grant: session.grant, expiresAt: session.expiresAt, accountChecked: session.accountChecked, compareWallet: session.compareWallet,
       verifiedPiUid: session.uid, ownerCheck: session.ownerCheck, scopes: session.scopes,
       receipt: session.receipt, tokenDigest: session.tokenDigest,
       walletDigest: session.walletDigest, sessionNonce: token,

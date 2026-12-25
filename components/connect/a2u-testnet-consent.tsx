@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { API_URL } from "@/lib/api-client";
 import type { LangId } from "@/lib/connect/data";
 import { consentAppId, consentEndpoint, consentTestnetOrigin, registrationEndpoint } from "@/lib/pi-testnet-a2u-consent.mjs";
+import { ReplacementConsent } from "./a2u-replacement-consent";
 import { Button } from "./ui";
 
 const copy = {
@@ -398,7 +399,11 @@ export function A2uTestnetConsent({ language }: { language: LangId }) {
 
   if (!apiOrigin) return null;
   if (process.env.NEXT_PUBLIC_ONECONNECT_A2U_REGISTRATION_COMPLETION === "1") {
-    return <A2uRegistration apiOrigin={apiOrigin} language={language} />;
+    return <>
+      <A2uRegistration apiOrigin={apiOrigin} language={language} />
+      {process.env.NEXT_PUBLIC_A2U_REPLACEMENT === "1" &&
+        <ReplacementConsent origin={apiOrigin} locale={language==="ar" || language==="fr" ? language : "en"} />}
+    </>;
   }
   const [title, description, accept, accepted, error] = copy[language === "ar" || language === "fr" ? language : "en"];
 

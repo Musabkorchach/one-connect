@@ -35,14 +35,14 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
 
   const { pilot } = settings;
   const exact = Boolean(settings.ownerPilot || pilot);
-  function consentFilter(uid) {
-    if (pilot && !pilot.permits(uid)) throw new Error("Recipient denied.");
+  function consentFilter(uid, grant) {
+    if (pilot && !pilot.permits(uid) && !(grant && pilot.newcomer(uid))) throw new Error("Recipient denied.");
     if (settings.ownerPilot && uid !== settings.ownerUid) throw new Error("Owner required.");
     // Match the exact consent key created by registerA2uConsent, including field order.
     if (exact) return {
       _id: { campaign: registrationCampaign, uid },
       ...(pilot && { $expr: { $eq: ["$appId", consentAppId] } }),
-      appId: consentAppId, consentedAt: { $type: "date" },
+      appId: consentAppId, consentedAt: { $type: "date" }, ...grant,
     };
     return { "_id.campaign": registrationCampaign, "_id.uid": uid, appId: consentAppId,
       consentedAt: { $type: "date" } };
@@ -154,7 +154,7 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
     if (settings.ownerPilot && uid !== settings.ownerUid) return fail(403, "identity_mismatch");
     if (pilot && submitting.has(uid)) return fail(409);
     confirmations.delete(uid);
-    if (pilot && (!pilot.permits(uid) || Object.hasOwn(req.body ?? {}, "uid") || Object.keys(req.query).length))
+    if (pilot && ((!pilot.permits(uid) && !req.user.grant) || Object.hasOwn(req.body ?? {}, "uid") || Object.keys(req.query).length))
       return fail(403, "identity_mismatch");
     const token = req.body?.accessToken;
     if (!req.user.accountChecked || !compareWallet || typeof token !== "string" || !/^[!-~]{1,3900}$/.test(token) ||
@@ -162,9 +162,9 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
     if (settings.origin !== consentTestnetOrigin) return fail(403, "identity_mismatch");
     if (pilot) submitting.add(uid);
     try {
-      const filter = consentFilter(uid);
+      const filter = consentFilter(uid, req.user.grant);
       const row = await readConsent(filter);
-      if (!(row?.consentedAt instanceof Date) || !(row.consentedAt.valueOf() <= Date.now()))
+      if (!(row?.consentedAt instanceof Date) || !(row.consentedAt.valueOf() <= now()))
         return fail(403, "consent_missing");
       const response = await verifyFetch("https://api.minepi.com/v2/me", {
         ...requestOptions(), headers: { Authorization: "Bearer " + token },
@@ -200,7 +200,7 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
         conflict ? "wallet_unverified" : identityState;
       flags.IDENTITY_REGISTRATION_VERIFIED = state === identityState;
       const evidence = {
-        attempt: randomBytes(16).toString("hex"), source: "pi_platform_me", observedAt: new Date(),
+        attempt: randomBytes(16).toString("hex"), source: "pi_platform_me", observedAt: new Date(now()),
         consentedAt: row.consentedAt, expectedAppId: consentAppId, expectedNetwork: "Pi Testnet",
         ...(me.app_id !== undefined && { appId: me.app_id }),
         ...(me.network !== undefined && { network: me.network }),
@@ -243,7 +243,7 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
       if (!identityComplete(saved)) return res.status(422).json({ state, flags });
       // One use, bound to this token and verified attempt. Never restore success from disk alone.
       const receipt = randomBytes(24).toString("hex");
-      const entry = { receipt, tokenDigest, evidence, expires: Date.now() + 60000 };
+      const entry = { receipt, tokenDigest, evidence, expires: now() + 60000 };
       confirmations.set(uid, entry);
       setTimeout(() => {
         if (confirmations.get(uid) === entry) confirmations.delete(uid);
@@ -256,11 +256,11 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
   app.get(registrationEndpoint + "/diagnostics", authenticateSession, async (req, res) => {
     if (Object.keys(req.query).length) return res.sendStatus(400);
     try {
-      const row = await readConsent(consentFilter(req.user.verifiedPiUid));
+      const row = await readConsent(consentFilter(req.user.verifiedPiUid, req.user.grant));
       const identity = savedIdentity(row);
       const entry = confirmations.get(req.user.verifiedPiUid);
       const current = Boolean(identityComplete(identity) && entry && req.user.accountChecked &&
-        entry.receipt === req.user.receipt && entry.expires > Date.now() &&
+        entry.receipt === req.user.receipt && entry.expires > now() &&
         entry.tokenDigest === req.user.tokenDigest && isDeepStrictEqual(entry.evidence, identity) &&
         ["username", "payments", "wallet_address"].every(scope => req.user.scopes.includes(scope)));
       if (entry && entry.receipt === req.user.receipt) confirmations.delete(req.user.verifiedPiUid);

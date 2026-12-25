@@ -1,0 +1,108 @@
+import { createHash, createHmac, createPublicKey, timingSafeEqual, verify } from "node:crypto";
+import { BSON } from "mongodb";
+import { consentAppId, registrationCampaign, registrationEndpoint } from "../lib/pi-testnet-a2u-consent.mjs";
+import { consentVersion, statements } from "../lib/pi-testnet-a2u-invitation.mjs";
+
+export const collection = "a2u_recipient_invitations_v1";
+export const slot = consentAppId + ":" + registrationCampaign + ":Pi Testnet:restricted-replacement";
+export const day = 86400000;
+export const bytes = doc => BSON.serialize(doc);
+export const hash = data => createHash("sha256").update(data).digest("hex");
+export function check(value) {
+  if (!value) throw new Error("Invitation unavailable");
+}
+export function equal(a,b) {
+  return typeof a === "string" && typeof b === "string" &&
+    timingSafeEqual(Buffer.from(hash(a),"hex"), Buffer.from(hash(b),"hex"));
+}
+export function mac(secret, kind, value) {
+  check(Buffer.isBuffer(secret) && secret.length === 32);
+  return createHmac("sha256",secret).update(kind+"\0").update(value).digest("hex");
+}
+export function normalize(raw) {
+  check(typeof raw === "string" && /^[a-zA-Z2-9 -]{20,30}$/.test(raw));
+  const code = raw.replace(/[ -]/g,"").toUpperCase();
+  check(/^[A-HJ-NP-Z2-9]{20}$/.test(code));
+  return code;
+}
+export function evidence(language, now) {
+  check(typeof language === "string" && Object.hasOwn(statements,language));
+  return { accepted:true, acceptedAt:new Date(now), language, version:consentVersion,
+    textHash:hash(statements[language]), source:"pi_authenticated_explicit_consent" };
+}
+
+// One immutable replacement slot per campaign. No invitation documents are created by HTTP.
+export function invitationKeys(env, pilot) {
+  if (env.A2U_INVITE_SECRET === undefined && env.A2U_INVITE_PUBLIC_KEY === undefined) return;
+  check(pilot?.canInvite && /^[a-f0-9]{64}$/.test(env.A2U_INVITE_SECRET) &&
+    typeof env.A2U_INVITE_PUBLIC_KEY === "string");
+  const publicKey = createPublicKey({key:Buffer.from(env.A2U_INVITE_PUBLIC_KEY,"base64"),format:"der",type:"spki"});
+  check(publicKey.asymmetricKeyType === "ed25519");
+  return { publicKey, secret:Buffer.from(env.A2U_INVITE_SECRET,"hex") };
+}
+export function issued(row, keys, pilot) {
+  check(row?._id === slot && row.issue.slot === slot && row.issue.roster === pilot.roster &&
+    row.issue.issuedAt instanceof Date && row.issue.expiresAt instanceof Date &&
+    +row.issue.expiresAt === +row.issue.issuedAt + day &&
+    verify(null,bytes(row.issue),keys.publicKey,Buffer.from(row.seal,"base64")));
+}
+export function checkedClaim(row, keys, pilot) {
+  issued(row,keys,pilot);
+  const {uid,consent}=row.claim;
+  check(pilot.newcomer(uid) && consent.acceptedAt instanceof Date &&
+    consent.acceptedAt >= row.issue.issuedAt && consent.acceptedAt < row.issue.expiresAt &&
+    bytes(consent).equals(bytes(evidence(consent.language,+consent.acceptedAt))) &&
+    equal(row.proof,mac(keys.secret,"consent",bytes({issue:row.issue,claim:row.claim}))));
+  return String(parseInt(mac(keys.secret,"match",row.proof).slice(0,12),16)%1000000).padStart(6,"0");
+}
+export const decision = row => bytes({issue:row.issue,claim:row.claim,proof:row.proof});
+export function registerReplacement({app,db,settings,verifyFetch,parseBody,now}) {
+  const {pilot,inviteKeys:keys}=settings;
+  const rows=db.collection(collection);
+  const read=()=>rows.findOne({_id:slot},{readConcern:{level:"majority"},maxTimeMS:4000});
+  let windowStart=now(), count=0;
+  app.post(registrationEndpoint+"/replacement",parseBody,async(req,res)=>{
+    const {accessToken,language,code,accept,version,accountProof}=req.body??{};
+    if (accept!==true || version!==consentVersion || typeof accessToken!=="string" ||
+        !/^[!-~]{1,3000}$/.test(accessToken) || Object.keys(req.query).length ||
+        Object.keys(req.body).length!==6) return res.sendStatus(400);
+    if(now()-windowStart>=60000){windowStart=now();count=0;}
+    if(++count>20)return res.sendStatus(429);
+    try {
+      const row=await read();
+      issued(row,keys,pilot);
+      check(equal(row.issue.codeHash,mac(keys.secret,"code",normalize(code))));
+      const response=await verifyFetch("https://api.minepi.com/v2/me",{
+        headers:{Authorization:"Bearer "+accessToken},redirect:"error",signal:AbortSignal.timeout(8000)});
+      check(response.ok);
+      const {uid,app_id,network}=await response.json();
+      check(app_id===consentAppId && (network===undefined || network==="Pi Testnet") &&
+        pilot.newcomer(uid) && equal(accountProof,hash(accessToken+":"+uid)));
+      if(row.state==="ISSUED"){
+        check(!row.claim && !row.proof && !row.approval);
+        const at=now();
+        check(at>=row.issue.issuedAt && at<row.issue.expiresAt);
+        const claim={uid,consent:evidence(language,at)};
+        const proof=mac(keys.secret,"consent",bytes({issue:row.issue,claim}));
+        await rows.updateOne({_id:slot,state:"ISSUED",issue:row.issue,seal:row.seal,
+          $expr:{$lt:["$$NOW","$issue.expiresAt"]}},
+          {$set:{state:"CONSENT_SUBMITTED",claim,proof}},{upsert:false,writeConcern:{w:"majority"}});
+      }
+      const saved=await read();
+      const match=checkedClaim(saved,keys,pilot);
+      const until=+saved.claim.consent.acceptedAt+day;
+      check(saved.state==="CONSENT_SUBMITTED" && saved.seal===row.seal && saved.claim.uid===uid &&
+        saved.claim.consent.language===language && now()<until);
+      return res.json({match,until});
+    }catch{return res.sendStatus(403);}
+  });
+  return async uid=>{
+    if(!pilot.newcomer(uid))return false;
+    const row=await read();
+    if(row?.state!=="CONSUMED" || row.claim?.uid!==uid)return false;
+    checkedClaim(row,keys,pilot);
+    check(verify(null,decision(row),keys.publicKey,Buffer.from(row.approval,"base64")));
+    return { invitationConsentV1:{...row.claim.consent,slot,proof:row.proof,approval:row.approval},
+      consentedAt:row.claim.consent.acceptedAt };
+  };
+}

@@ -1,3 +1,4 @@
+import { hash, invitationKeys } from "./a2u-replacement.js";
 import { consentAppId, consentEndpoint, consentTestnetOrigin, registrationCampaign } from "../lib/pi-testnet-a2u-consent.mjs";
 
 export const consentDatabase = "oneconnect_a2u_consent_testnet";
@@ -25,7 +26,12 @@ function restrictedPolicy(env) {
       (replacement !== undefined && (!valid(replacement) || original.includes(replacement))) ||
       !approved.every(id => valid(id) && id !== owner && id !== excluded &&
         (original.includes(id) || id === replacement))) invalid();
-  return Object.freeze({ mode, permits: uid => approved.includes(uid) });
+  return Object.freeze({
+    mode, permits: uid => approved.includes(uid),
+    canInvite: excluded === original[1] && replacement === undefined && approved.length === 3,
+    roster: hash(JSON.stringify([original, owner, excluded, approved])),
+    newcomer: uid => valid(uid) && !original.includes(uid),
+  });
 }
 
 export function a2uConsentSettings(env) {
@@ -54,7 +60,7 @@ export function a2uConsentSettings(env) {
       (handoffKey !== undefined && (!registrationEnabled || !/^[a-f0-9]{64}$/.test(handoffKey)))) {
     throw new Error("A2U consent requires a dedicated Testnet campaign and database.");
   }
-  return { ...(pilot && { pilot }), uri, campaign, database: consentDatabase, origin: consentTestnetOrigin, registrationEnabled, handoffKey,
+  return { ...(pilot && { pilot }), inviteKeys: invitationKeys(env, pilot), uri, campaign, database: consentDatabase, origin: consentTestnetOrigin, registrationEnabled, handoffKey,
     ...((ownerMode || ownerPilot) && { ownerMode, ownerPilot, ownerUid: env.OWNER_DIAGNOSTIC_UID, network: env.OWNER_DIAGNOSTIC_NETWORK,
       appId: env.ONECONNECT_A2U_CONSENT_APP_ID }) };
 }
