@@ -15,7 +15,7 @@ import { consentVersion } from "../lib/pi-testnet-a2u-invitation.mjs";
 import { replacementAdmin } from "./a2u-replacement-admin.mjs";
 import { collection, day, hash, slot } from "./a2u-replacement.js";
 
-test("isolated replacement and three returning accounts", {timeout:120000}, async t=>{
+for(const reuse of [false,true])test("isolated replacement and three returning accounts, prior="+reuse, {timeout:120000}, async t=>{
   const dir=mkdtempSync(join(tmpdir(),"limited-pilot-"));
   const probe=createServer();
   probe.listen(0,"127.0.0.1");
@@ -140,6 +140,26 @@ test("isolated replacement and three returning accounts", {timeout:120000}, asyn
     time=receipt.until-1000;
     assert.equal(await consents.countDocuments(),5);
   });
+  const historic={...key(newcomer),appId:consentAppId,consentedAt:new Date(start-5000)};
+  if(reuse)await t.test("legacy consent must be unique, valid and in scope",async()=>{
+    await consents.insertOne({...historic});
+    for(const delta of [{appId:"foreign"},{network:"Mainnet"},{consentedAt:new Date(time+1)},
+      {revokedAt:new Date()},{consent:false},{invitationConsentV1:{}}]){
+      await consents.replaceOne(key(newcomer),{...historic,...delta});
+      await assert.rejects(admin.approve(review,receipt.match,true),/PRIOR_/);
+      assert.equal((await invites.findOne({_id:slot})).state,"CONSENT_SUBMITTED");
+    }
+    await consents.replaceOne(key(newcomer),historic);
+    const duplicate={uid:newcomer,campaign:registrationCampaign};
+    await consents.insertOne({...historic,_id:duplicate});
+    await assert.rejects(admin.approve(review,receipt.match,true),/AMBIGUOUS_CONSENT/);
+    await consents.deleteOne({_id:duplicate});
+    await assert.rejects(admin.approve(review,receipt.match==="000001"?"000002":"000001",true),/MATCH_FAILED/);
+    const before=time;
+    time=receipt.until;
+    await assert.rejects(admin.approve(review,receipt.match,true),/EXPIRED/);
+    time=before;
+  });
   await t.test("single atomic approval, no duplicate",async()=>{
     const result=await Promise.allSettled([admin.approve(review,receipt.match,true),admin.approve(review,receipt.match,true)]);
     assert.equal(result.filter(x=>x.status==="fulfilled").length,1);
@@ -149,6 +169,23 @@ test("isolated replacement and three returning accounts", {timeout:120000}, asyn
     await invites.updateOne({_id:slot},{$set:{approval:"fake"}});
     assert.notEqual((await auth(newcomer)).status,200);
     await invites.updateOne({_id:slot},{$set:{approval:row.approval}});
+  });
+  if(reuse)await t.test("prior receipt immutable, signed and rechecked during registration",async()=>{
+    assert.deepEqual(await consents.findOne(key(newcomer)),historic);
+    const signed=await invites.findOne({_id:slot});
+    assert.deepEqual(signed.priorConsent,{campaign:registrationCampaign,appId:consentAppId,consentedAt:historic.consentedAt});
+    await assert.rejects(admin.approve(review,receipt.match,true),/NOT_PENDING/);
+    await invites.updateOne({_id:slot},{$unset:{priorConsent:1}});
+    assert.notEqual((await auth(newcomer)).status,200);
+    await invites.replaceOne({_id:slot},signed);
+    const session=await (await auth(newcomer)).json();
+    assert.ok(session.sessionToken);
+    await consents.updateOne(key(newcomer),{$set:{revoked:true}});
+    assert.notEqual((await request(registrationEndpoint+"/identity",{accessToken:newcomer,sdkWalletPresence:"missing"},session.sessionToken)).status,200);
+    assert.deepEqual(await consents.findOne(key(newcomer)),{...historic,revoked:true});
+    await consents.replaceOne(key(newcomer),{...historic,consentedAt:new Date(start-3000)});
+    assert.notEqual((await auth(newcomer)).status,200);
+    await consents.replaceOne(key(newcomer),historic);
   });
   await t.test("only three originals and approved replacement complete and read back",async()=>{
     for(const id of [owner,excluded,"outsider"])assert.equal((await auth(id)).status,403);

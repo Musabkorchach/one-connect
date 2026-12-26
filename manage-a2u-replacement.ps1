@@ -1,4 +1,4 @@
-param([ValidateSet('Prepare','Verify','Pilot','Secret','Public','Issue','Status','Approve')]$Action='Verify')
+param([ValidateSet('Prepare','Verify','Pilot','Secret','Public','Issue','Status','Approve')]$Action='Verify',[switch]$UseSavedAdmin)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Security
 $dir="$env:LOCALAPPDATA\OneConnect-Owner-Backup"
@@ -26,6 +26,8 @@ function Invoke-PrivateNode($op){
   $pipe.Close()
   $result=$p.StandardOutput.ReadToEnd()
   $p.WaitForExit()
+  $reasons=@('NOT_PENDING','EXPIRED','REVIEW_CHANGED','MATCH_FAILED','SLOT_USED','AMBIGUOUS_CONSENT','PRIOR_SCOPE_INVALID','PRIOR_STATUS_UNSUPPORTED')
+  if($p.ExitCode -ge 40 -and $p.ExitCode -lt 48){throw ('DENIED_'+$reasons[$p.ExitCode-40])}
   if($p.ExitCode -or !$result){throw ('Node failed '+$p.ExitCode+' '+$err.Result.Length)}
   $result|ConvertFrom-Json
 }
@@ -69,7 +71,14 @@ try{
   $uri=(Read-ProtectedJson $source[0].FullName).env.ONECONNECT_A2U_CONSENT_MONGODB_URI
   if($uri -cnotmatch '@(oneconnectcalltest\.[a-z0-9]+\.mongodb\.net)/oneconnect_a2u_consent_testnet\?'){throw 'Host'}
   $payload.host=$Matches[1]
-  $payload.password=Read-Masked 'Atlas a2u_pilot_invitation_admin'
+  if($UseSavedAdmin){
+    if($Action -notin 'Status','Approve'){throw 'Unsupported'}
+    $files=@(Get-ChildItem "$dir\Admin345-*.dpapi" -File)
+    if($files.Count -ne 1){throw 'Count'}
+    $admin=Read-ProtectedJson $files[0].FullName
+    if($admin.host -cne $payload.host -or !$admin.password){throw 'Account'}
+    $payload.password=$admin.password
+  }else{$payload.password=Read-Masked 'Atlas a2u_pilot_invitation_admin'}
   if($Action -eq 'Status'){Invoke-PrivateNode Status;return}
   if($Action -eq 'Issue'){
     if((Read-Host 'Type ISSUE to issue one invitation') -ceq 'ISSUE'){Send-Once (Invoke-PrivateNode Issue).value}
@@ -80,6 +89,10 @@ try{
   [DateTimeOffset]::FromUnixTimeMilliseconds($review.until).LocalDateTime
   $review.language
   $payload.code=Read-Masked 'Match six digits directly with the intended participant'
+  if($payload.code -cnotmatch '\A[0-9]{6}\z'){throw 'DENIED_CODE_FORMAT'}
   if((Read-Host 'Type APPROVE to confirm') -ceq 'APPROVE'){Invoke-PrivateNode Approve}
-}catch{Write-Output ("FAILED_LINE="+$_.InvocationInfo.ScriptLineNumber+" TYPE="+$_.Exception.GetType().Name);if($_.Exception.Message -match '^Node failed [0-9 -]+$'){$_.Exception.Message};throw 'ADMIN_OPERATION_FAILED'}
-finally{$payload=$null;$keys=$null;$copy=$null;$data=$null;$uri=$null;$cfg=$null}
+}catch{
+  if($_.Exception.Message -cmatch '^DENIED_[A-Z_]+$'){throw $_.Exception.Message}
+  throw 'ADMIN_OPERATION_UNCONFIRMED: check Status before any retry'
+}
+finally{$admin=$null;$payload=$null;$keys=$null;$copy=$null;$data=$null;$uri=$null;$cfg=$null}

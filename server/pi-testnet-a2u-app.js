@@ -112,7 +112,7 @@ export function createA2uConsentApp({ settings, db, verifyFetch = fetch, horizon
     if (pilot && !pilot.permits(session.uid)) {
       try {
         const grant = session.grant && await replacement?.(session.uid);
-        if (!grant || grant.invitationConsentV1.approval !== session.grant.invitationConsentV1.approval)
+        if (!grant || grant.approval !== session.grant.approval)
           return res.sendStatus(403);
       } catch { return res.sendStatus(503); }
     }

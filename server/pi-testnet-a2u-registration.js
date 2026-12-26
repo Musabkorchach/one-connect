@@ -42,7 +42,7 @@ export function registerA2uRegistration({ app, settings, db, parseBody, authenti
     if (exact) return {
       _id: { campaign: registrationCampaign, uid },
       ...(pilot && { $expr: { $eq: ["$appId", consentAppId] } }),
-      appId: consentAppId, consentedAt: { $type: "date" }, ...grant,
+      appId: consentAppId, consentedAt: { $type: "date" }, ...grant?.filter,
     };
     return { "_id.campaign": registrationCampaign, "_id.uid": uid, appId: consentAppId,
       consentedAt: { $type: "date" } };

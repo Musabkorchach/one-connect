@@ -1,7 +1,7 @@
 // Local administrative module only. No administrative HTTP endpoints.
 import { randomInt, sign, verify } from "node:crypto";
 import { consentAppId, registrationCampaign } from "../lib/pi-testnet-a2u-consent.mjs";
-import { issued, check, collection, slot, day, bytes, mac, equal, checkedClaim, decision } from "./a2u-replacement.js";
+import { verifyApprovedConsent, issued, check, collection, slot, day, bytes, mac, equal, checkedClaim, decision } from "./a2u-replacement.js";
 
 export function replacementAdmin(db, pilot, keys, now=Date.now) {
   check(db.databaseName==="oneconnect_a2u_consent_testnet" && pilot.canInvite &&
@@ -9,10 +9,15 @@ export function replacementAdmin(db, pilot, keys, now=Date.now) {
   const rows=db.collection(collection);
   const consents=db.collection("a2u_testnet_consents");
   const seal=data=>sign(null,data,keys.privateKey).toString("base64");
+  function requireCondition(ok,reason){
+    if(!ok)throw Object.assign(new Error(reason),{reason});
+  }
   const pending=row=>{
+    requireCondition(row?.state==="CONSENT_SUBMITTED" && !Object.hasOwn(row,"priorConsent") &&
+      !Object.hasOwn(row,"approval"),"NOT_PENDING");
     const match=checkedClaim(row,keys,pilot);
     const until=+row.claim.consent.acceptedAt+day;
-    check(row.state==="CONSENT_SUBMITTED" && +row.claim.consent.acceptedAt<=now() && now()<until);
+    requireCondition(+row.claim.consent.acceptedAt<=now() && now()<until,"EXPIRED");
     return {match,until};
   };
   return {
@@ -51,18 +56,32 @@ export function replacementAdmin(db, pilot, keys, now=Date.now) {
       return db.client.withSession(session=>session.withTransaction(async()=>{
         const row=await rows.findOne({_id:slot},{session});
         const {match,until}=pending(row);
-        check(equal(match,manualCode) && equal(review.proof,row.proof));
+        requireCondition(equal(review.proof,row.proof),"REVIEW_CHANGED");
+        requireCondition(equal(match,manualCode),"MATCH_FAILED");
+        requireCondition(!await consents.findOne({"invitationConsentV1.slot":slot},{session,projection:{_id:1}}),"SLOT_USED");
+        const _id={campaign:registrationCampaign,uid:row.claim.uid};
+        const previous=await consents.find({"_id.campaign":_id.campaign,"_id.uid":_id.uid},{session}).limit(2).toArray();
+        requireCondition(previous.length<=1,"AMBIGUOUS_CONSENT");
+        const prior=previous[0];
+        if(prior){
+          requireCondition(bytes(prior._id).equals(bytes(_id)) && prior.appId===consentAppId &&
+            prior.consentedAt instanceof Date && +prior.consentedAt>0 && prior.consentedAt<row.issue.issuedAt &&
+            (prior.network===undefined || prior.network==="Pi Testnet"),"PRIOR_SCOPE_INVALID");
+          // Only the original minimal consent format is eligible. Unknown status/revocation fields fail closed.
+          requireCondition(Object.keys(prior).every(k=>["_id","appId","consentedAt","network"].includes(k)),
+            "PRIOR_STATUS_UNSUPPORTED");
+          row.priorConsent={appId:consentAppId,campaign:registrationCampaign,consentedAt:prior.consentedAt,
+            ...(prior.network!==undefined && {network:prior.network})};
+        }
         const approval=seal(decision(row));
         check(verify(null,decision(row),keys.publicKey,Buffer.from(approval,"base64")));
-        check(!await consents.findOne({"invitationConsentV1.slot":slot},{session,projection:{_id:1}}));
-        const _id={campaign:registrationCampaign,uid:row.claim.uid};
-        check(!await consents.findOne({"_id.campaign":_id.campaign,"_id.uid":_id.uid},{projection:{_id:1},session}));
         const change=await rows.updateOne({_id:slot,state:"CONSENT_SUBMITTED",proof:row.proof,
-          $expr:{$lt:["$$NOW",new Date(until)]}},{$set:{state:"CONSUMED",approval}},{session});
+          $expr:{$lt:["$$NOW",new Date(until)]}},{$set:{state:"CONSUMED",approval,...(prior && {priorConsent:row.priorConsent})}},{session});
         check(change.matchedCount===1 && now()<until);
-        await consents.insertOne({_id,appId:consentAppId,consentedAt:row.claim.consent.acceptedAt,
+        if(!prior)await consents.insertOne({_id,appId:consentAppId,consentedAt:row.claim.consent.acceptedAt,
           invitationConsentV1:{...row.claim.consent,slot,proof:row.proof,approval}},{session});
-        check(now()<until);
+        await verifyApprovedConsent(db,{...row,state:"CONSUMED",approval},keys,pilot,session);
+        requireCondition(now()<until,"EXPIRED");
         return true;
       },{readConcern:{level:"snapshot"},writeConcern:{w:"majority"}}));
     }

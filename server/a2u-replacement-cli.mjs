@@ -3,7 +3,7 @@ import { MongoClient } from "mongodb";
 import { replacementAdmin } from "./a2u-replacement-admin.mjs";
 import { a2uConsentSettings, consentDatabase } from "./pi-testnet-a2u-consent.js";
 import { registrationCampaign, consentAppId } from "../lib/pi-testnet-a2u-consent.mjs";
-import { check, collection, slot, issued, day } from "./a2u-replacement.js";
+import { verifyApprovedConsent, check, collection, slot, issued, day } from "./a2u-replacement.js";
 
 async function run({action,config,vault,host,password,review,code}) {
   check(config.appId===consentAppId && config.campaign===registrationCampaign &&
@@ -44,13 +44,17 @@ async function run({action,config,vault,host,password,review,code}) {
     const keys={privateKey,publicKey,secret:Buffer.from(vault.secret,"hex")};
     const admin=replacementAdmin(db,pilot,keys);
     if(action==="Issue")return {value:await admin.issue()};
-    if(action==="Review")return admin.review();
-    if(action==="Approve")return {approved:await admin.approve(review,code,true)};
-    check(action==="Status");
+    if(action==="Review")return await admin.review();
+    check(action==="Approve" || action==="Status");
+    if(action==="Approve")await admin.approve(review,code,true);
     const row=await db.collection(collection).findOne({_id:slot},{readConcern:{level:"majority"}});
+    if(action==="Approve")check(row?.state==="CONSUMED" && row.proof===review.proof);
     if(!row)return {status:"EMPTY"};
     issued(row,keys,pilot);
-    if(row.state==="CONSUMED")return {status:"CONSUMED"};
+    if(row.state==="CONSUMED"){
+      await verifyApprovedConsent(db,row,keys,pilot);
+      return {status:"CONSUMED",verified:true,reused:!!row.priorConsent};
+    }
     check(["ISSUED","CONSENT_SUBMITTED"].includes(row.state));
     const deadline=row.state==="ISSUED"?+row.issue.expiresAt:+row.claim.consent.acceptedAt+day;
     return {status:Date.now()>=deadline?"EXPIRED":row.state,deadline:new Date(deadline).toISOString()};
@@ -64,7 +68,9 @@ if(!process.stdin.isTTY && !process.stdout.isTTY){
     for await(const chunk of process.stdin)data+=chunk;
     process.stdout.write(JSON.stringify(await run(JSON.parse(data.trim()))));
   } catch (error) {
-    const line=error.stack?.match(/a2u-replacement-cli\.mjs:(\d+):/);
-    process.exitCode=Number(line?.[1]) || 1;
+    const reasons=["NOT_PENDING","EXPIRED","REVIEW_CHANGED","MATCH_FAILED","SLOT_USED",
+      "AMBIGUOUS_CONSENT","PRIOR_SCOPE_INVALID","PRIOR_STATUS_UNSUPPORTED"];
+    const i=reasons.indexOf(error.reason);
+    process.exitCode=i>=0?40+i:1;
   }
 }

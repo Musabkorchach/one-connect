@@ -55,7 +55,39 @@ export function checkedClaim(row, keys, pilot) {
     equal(row.proof,mac(keys.secret,"consent",bytes({issue:row.issue,claim:row.claim}))));
   return String(parseInt(mac(keys.secret,"match",row.proof).slice(0,12),16)%1000000).padStart(6,"0");
 }
-export const decision = row => bytes({issue:row.issue,claim:row.claim,proof:row.proof});
+// Omit the extension entirely for legacy approvals. The signed claim already binds the UID.
+export const decision = row => bytes({issue:row.issue,claim:row.claim,proof:row.proof,
+  ...(Object.hasOwn(row,"priorConsent") && {priorConsent:row.priorConsent})});
+
+export function approvedFilter(row,keys,pilot) {
+  check(row.state==="CONSUMED");
+  checkedClaim(row,keys,pilot);
+  check(verify(null,decision(row),keys.publicKey,Buffer.from(row.approval,"base64")));
+  if(!Object.hasOwn(row,"priorConsent"))return {
+    invitationConsentV1:{...row.claim.consent,slot,proof:row.proof,approval:row.approval},
+    consentedAt:row.claim.consent.acceptedAt
+  };
+  const prior=row.priorConsent;
+  check(prior.appId===consentAppId && prior.campaign===registrationCampaign &&
+    prior.consentedAt instanceof Date && prior.consentedAt<row.issue.issuedAt &&
+    (prior.network===undefined || prior.network==="Pi Testnet"));
+  // Repeat this guard on the actual conditional update, including after authentication.
+  return {consentedAt:prior.consentedAt, $and:[{$expr:{$and:[
+    {$eq:["$appId",consentAppId]}, {$eq:["$consentedAt",prior.consentedAt]},
+    prior.network===undefined ? {$eq:[{$type:"$network"},"missing"]} : {$eq:["$network","Pi Testnet"]},
+    {$setIsSubset:[{$map:{input:{$objectToArray:"$$ROOT"},as:"field",in:"$$field.k"}},
+      ["_id","appId","consentedAt","network","identityRegistrationV1","identityRegistrationHistoryV1"]]}
+  ]}}]};
+}
+export async function verifyApprovedConsent(db,row,keys,pilot,session) {
+  const filter=approvedFilter(row,keys,pilot);
+  const id={campaign:registrationCampaign,uid:row.claim.uid};
+  const rows=db.collection("a2u_testnet_consents");
+  const opts=session?{session}:{readConcern:{level:"majority"},maxTimeMS:4000};
+  check(await rows.countDocuments({"_id.campaign":id.campaign,"_id.uid":id.uid},{...opts,limit:2})===1);
+  check(await rows.findOne({_id:id,appId:consentAppId,...filter},{...opts,projection:{_id:1}}));
+  return {approval:row.approval,filter};
+}
 export function registerReplacement({app,db,settings,verifyFetch,parseBody,now}) {
   const {pilot,inviteKeys:keys}=settings;
   const rows=db.collection(collection);
@@ -100,9 +132,6 @@ export function registerReplacement({app,db,settings,verifyFetch,parseBody,now})
     if(!pilot.newcomer(uid))return false;
     const row=await read();
     if(row?.state!=="CONSUMED" || row.claim?.uid!==uid)return false;
-    checkedClaim(row,keys,pilot);
-    check(verify(null,decision(row),keys.publicKey,Buffer.from(row.approval,"base64")));
-    return { invitationConsentV1:{...row.claim.consent,slot,proof:row.proof,approval:row.approval},
-      consentedAt:row.claim.consent.acceptedAt };
+    return verifyApprovedConsent(db,row,keys,pilot);
   };
 }
