@@ -35,6 +35,7 @@ export function useCallController(
   const connectRef = useRef(connect);
   connectRef.current = connect;
   const [callState, setCallState] = useState<CallViewState | null>(null);
+  const [callFailure, setCallFailure] = useState<string | null>(null);
 
   const sessionRef = useRef<{
     details: CallDetails;
@@ -53,6 +54,7 @@ export function useCallController(
       );
     };
 
+    setCallFailure(null);
     const session = new CallSession({
       ...details,
       configuration,
@@ -94,6 +96,9 @@ export function useCallController(
         }
 
                 const messages: Record<string, string> = {
+          "account-unavailable": "Calling is unavailable for this account. Reconnect and try again.",
+          "server-error": "The server could not start the call. Please try again.",
+          unavailable: "The call is no longer available.",
           "configuration-error": "Unable to load call settings. Please try again.",
           busy: "This user is already in a call.",
           offline: "This user is offline.",
@@ -107,10 +112,14 @@ export function useCallController(
           "media-error": "Unable to access the microphone or camera. Check permissions.",
         };
 
-        const message = messages[reason];
-
+        const remoteEndedEarly = reason === "ended" && details.direction === "outgoing" && current.connectedAt === null;
+        const message = Object.prototype.hasOwnProperty.call(messages, reason)
+          ? messages[reason]
+          : remoteEndedEarly ? "The other side ended the call before it connected."
+          : reason === "ended" || reason === "local-hangup" ? null
+          : "The call could not be completed. Please try again.";
         if (message) {
-          connectRef.current.pushToast(message, "error");
+          setCallFailure(message);
         }
         const duration =
           current.connectedAt === null
@@ -168,12 +177,9 @@ export function useCallController(
 
       const current = connectRef.current;
 
-      if (
-        existing ||
-        otherCallRef.current() ||
-        !current.ready ||
-        !current.profile.setupDone
-      ) {
+      // A loading tab must not decline the invite for every other device.
+      if (!current.ready || !current.profile.setupDone) return;
+      if (existing || otherCallRef.current()) {
         sendCallEvent("call:end", { callId: data.callId });
         return;
       }
@@ -353,7 +359,7 @@ export function useCallController(
   };
 
     const endCall = () => {
-    sessionRef.current?.session.end();
+    sessionRef.current?.session.end("local-hangup");
   };
 
   useEffect(() => {
@@ -364,6 +370,8 @@ export function useCallController(
 
   return {
     callState,
+    callFailure,
+    dismissCallFailure: () => setCallFailure(null),
     startCall,
     acceptCall,
     setMuted,

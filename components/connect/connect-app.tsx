@@ -39,6 +39,8 @@ function AppInner() {
 
   const {
     callState,
+    callFailure,
+    dismissCallFailure,
     startCall,
     acceptCall,
     setMuted,
@@ -171,6 +173,14 @@ pstnBusyRef.current = isPstnBusy;
        />
       )}
 
+      {callFailure && !callState && !groupCallState && !pstnCallState && (
+        <div role="alert" className="fixed bottom-24 left-1/2 z-[100] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 rounded-2xl border border-destructive bg-card p-4 shadow-lg">
+          <p className="text-sm text-destructive">{callFailure}</p>
+          <button type="button" onClick={dismissCallFailure} className="mt-3 rounded-lg border px-3 py-2 text-sm">
+            {t.cancel}
+          </button>
+        </div>
+      )}
       {pstnError && (
         <div
            role="alert"
