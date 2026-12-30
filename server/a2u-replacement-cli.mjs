@@ -3,9 +3,11 @@ import { MongoClient } from "mongodb";
 import { replacementAdmin } from "./a2u-replacement-admin.mjs";
 import { a2uConsentSettings, consentDatabase } from "./pi-testnet-a2u-consent.js";
 import { registrationCampaign, consentAppId } from "../lib/pi-testnet-a2u-consent.mjs";
-import { verifyApprovedConsent, check, collection, slot, issued, day } from "./a2u-replacement.js";
+import { verifyApprovedConsent, check, collection, slot as firstSlot, secondSlot, issued, day } from "./a2u-replacement.js";
 
-async function run({action,config,vault,host,password,review,code}) {
+async function run({action,config,vault,host,password,review,code,second=false}) {
+  check(typeof second==="boolean");
+  const slot=second?secondSlot:firstSlot;
   check(config.appId===consentAppId && config.campaign===registrationCampaign &&
     config.network==="Pi Testnet" && config.service==="oneconnect-a2u-owner-pilot-testnet");
   const raw=config.A2U_RESTRICTED_PILOT;
@@ -42,7 +44,7 @@ async function run({action,config,vault,host,password,review,code}) {
     check(!required.size);
     const db=client.db(consentDatabase);
     const keys={privateKey,publicKey,secret:Buffer.from(vault.secret,"hex")};
-    const admin=replacementAdmin(db,pilot,keys);
+    const admin=replacementAdmin(db,pilot,keys,Date.now,slot);
     if(action==="Issue")return {value:await admin.issue()};
     if(action==="Review")return await admin.review();
     check(action==="Approve" || action==="Status");

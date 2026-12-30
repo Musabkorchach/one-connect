@@ -1,9 +1,10 @@
 // Local administrative module only. No administrative HTTP endpoints.
 import { randomInt, sign, verify } from "node:crypto";
 import { consentAppId, registrationCampaign } from "../lib/pi-testnet-a2u-consent.mjs";
-import { verifyApprovedConsent, issued, check, collection, slot, day, bytes, mac, equal, checkedClaim, decision } from "./a2u-replacement.js";
+import { verifyApprovedConsent, issued, check, collection, slot as firstSlot, secondSlot, checkFirst, day, bytes, mac, equal, checkedClaim, decision } from "./a2u-replacement.js";
 
-export function replacementAdmin(db, pilot, keys, now=Date.now) {
+export function replacementAdmin(db, pilot, keys, now=Date.now, slot=firstSlot) {
+  check(slot===firstSlot || slot===secondSlot);
   check(db.databaseName==="oneconnect_a2u_consent_testnet" && pilot.canInvite &&
     keys.privateKey?.asymmetricKeyType==="ed25519");
   const rows=db.collection(collection);
@@ -25,12 +26,13 @@ export function replacementAdmin(db, pilot, keys, now=Date.now) {
       const alphabet="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
       const code=Array.from({length:20},()=>alphabet[randomInt(alphabet.length)]).join("");
       const at=now();
-      const issue={slot,roster:pilot.roster,issuedAt:new Date(at),expiresAt:new Date(at+day),
+      const issue={slot,...(slot===secondSlot && {predecessor:await checkFirst(db,keys,pilot)}),roster:pilot.roster,issuedAt:new Date(at),expiresAt:new Date(at+day),
         codeHash:mac(keys.secret,"code",code)};
       const signature=seal(bytes(issue));
       check(verify(null,bytes(issue),keys.publicKey,Buffer.from(signature,"base64")));
       const fresh={_id:slot,state:"ISSUED",issue,seal:signature};
       await db.client.withSession(session=>session.withTransaction(async()=>{
+        if(slot===secondSlot)await checkFirst(db,keys,pilot,session,undefined,issue);
         const prior=await rows.findOne({_id:slot},{session});
         check(!await consents.findOne({"invitationConsentV1.slot":slot},{session,projection:{_id:1}}));
         if(!prior)return rows.insertOne(fresh,{session});
@@ -48,6 +50,8 @@ export function replacementAdmin(db, pilot, keys, now=Date.now) {
     },
     async review(){
       const row=await rows.findOne({_id:slot},{readConcern:{level:"majority"}});
+      check(row?._id===slot);
+      if(slot===secondSlot)await checkFirst(db,keys,pilot,undefined,row.claim.uid,row.issue);
       const {until}=pending(row);
       return {proof:row.proof,until,language:row.claim.consent.language};
     },
@@ -55,6 +59,8 @@ export function replacementAdmin(db, pilot, keys, now=Date.now) {
       check(confirmed===true && typeof manualCode==="string" && /^[0-9]{6}$/.test(manualCode));
       return db.client.withSession(session=>session.withTransaction(async()=>{
         const row=await rows.findOne({_id:slot},{session});
+        check(row?._id===slot);
+        if(slot===secondSlot)await checkFirst(db,keys,pilot,session,row.claim.uid,row.issue);
         const {match,until}=pending(row);
         requireCondition(equal(review.proof,row.proof),"REVIEW_CHANGED");
         requireCondition(equal(match,manualCode),"MATCH_FAILED");

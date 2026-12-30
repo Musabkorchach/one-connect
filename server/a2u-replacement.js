@@ -5,6 +5,7 @@ import { consentVersion, statements } from "../lib/pi-testnet-a2u-invitation.mjs
 
 export const collection = "a2u_recipient_invitations_v1";
 export const slot = consentAppId + ":" + registrationCampaign + ":Pi Testnet:restricted-replacement";
+export const secondSlot = slot + ":owner-successor";
 export const day = 86400000;
 export const bytes = doc => BSON.serialize(doc);
 export const hash = data => createHash("sha256").update(data).digest("hex");
@@ -31,7 +32,7 @@ export function evidence(language, now) {
     textHash:hash(statements[language]), source:"pi_authenticated_explicit_consent" };
 }
 
-// One immutable replacement slot per campaign. No invitation documents are created by HTTP.
+// Two independent signed slots. No invitation documents are created by HTTP.
 export function invitationKeys(env, pilot) {
   if (env.A2U_INVITE_SECRET === undefined && env.A2U_INVITE_PUBLIC_KEY === undefined) return;
   check(pilot?.canInvite && /^[a-f0-9]{64}$/.test(env.A2U_INVITE_SECRET) &&
@@ -41,7 +42,7 @@ export function invitationKeys(env, pilot) {
   return { publicKey, secret:Buffer.from(env.A2U_INVITE_SECRET,"hex") };
 }
 export function issued(row, keys, pilot) {
-  check(row?._id === slot && row.issue.slot === slot && row.issue.roster === pilot.roster &&
+  check([slot,secondSlot].includes(row?._id) && row.issue.slot === row._id && row.issue.roster === pilot.roster &&
     row.issue.issuedAt instanceof Date && row.issue.expiresAt instanceof Date &&
     +row.issue.expiresAt === +row.issue.issuedAt + day &&
     verify(null,bytes(row.issue),keys.publicKey,Buffer.from(row.seal,"base64")));
@@ -64,7 +65,7 @@ export function approvedFilter(row,keys,pilot) {
   checkedClaim(row,keys,pilot);
   check(verify(null,decision(row),keys.publicKey,Buffer.from(row.approval,"base64")));
   if(!Object.hasOwn(row,"priorConsent"))return {
-    invitationConsentV1:{...row.claim.consent,slot,proof:row.proof,approval:row.approval},
+    invitationConsentV1:{...row.claim.consent,slot:row._id,proof:row.proof,approval:row.approval},
     consentedAt:row.claim.consent.acceptedAt
   };
   const prior=row.priorConsent;
@@ -79,7 +80,16 @@ export function approvedFilter(row,keys,pilot) {
       ["_id","appId","consentedAt","network","identityRegistrationV1","identityRegistrationHistoryV1"]]}
   ]}}]};
 }
+export async function checkFirst(db,keys,pilot,session,uid,issue) {
+  const first=await db.collection(collection).findOne({_id:slot},session?{session}:{readConcern:{level:"majority"}});
+  check(first?.state==="CONSUMED" && first.claim.uid!==uid);
+  await verifyApprovedConsent(db,first,keys,pilot,session);
+  const predecessor=hash(first.approval);
+  if(issue)check(issue.predecessor===predecessor);
+  return predecessor;
+}
 export async function verifyApprovedConsent(db,row,keys,pilot,session) {
+  if(row._id===secondSlot)await checkFirst(db,keys,pilot,session,row.claim.uid,row.issue);
   const filter=approvedFilter(row,keys,pilot);
   const id={campaign:registrationCampaign,uid:row.claim.uid};
   const rows=db.collection("a2u_testnet_consents");
@@ -91,7 +101,7 @@ export async function verifyApprovedConsent(db,row,keys,pilot,session) {
 export function registerReplacement({app,db,settings,verifyFetch,parseBody,now}) {
   const {pilot,inviteKeys:keys}=settings;
   const rows=db.collection(collection);
-  const read=()=>rows.findOne({_id:slot},{readConcern:{level:"majority"},maxTimeMS:4000});
+  const read=(id=slot)=>rows.findOne({_id:id},{readConcern:{level:"majority"},maxTimeMS:4000});
   let windowStart=now(), count=0;
   app.post(registrationEndpoint+"/replacement",parseBody,async(req,res)=>{
     const {accessToken,language,code,accept,version,accountProof}=req.body??{};
@@ -101,7 +111,8 @@ export function registerReplacement({app,db,settings,verifyFetch,parseBody,now})
     if(now()-windowStart>=60000){windowStart=now();count=0;}
     if(++count>20)return res.sendStatus(429);
     try {
-      const row=await read();
+      const first=await read();
+      const row=first?.state==="CONSUMED"?await read(secondSlot):first;
       issued(row,keys,pilot);
       check(equal(row.issue.codeHash,mac(keys.secret,"code",normalize(code))));
       const response=await verifyFetch("https://api.minepi.com/v2/me",{
@@ -110,17 +121,18 @@ export function registerReplacement({app,db,settings,verifyFetch,parseBody,now})
       const {uid,app_id,network}=await response.json();
       check(app_id===consentAppId && (network===undefined || network==="Pi Testnet") &&
         pilot.newcomer(uid) && equal(accountProof,hash(accessToken+":"+uid)));
+      if(row._id===secondSlot)await checkFirst(db,keys,pilot,undefined,uid,row.issue);
       if(row.state==="ISSUED"){
         check(!row.claim && !row.proof && !row.approval);
         const at=now();
         check(at>=row.issue.issuedAt && at<row.issue.expiresAt);
         const claim={uid,consent:evidence(language,at)};
         const proof=mac(keys.secret,"consent",bytes({issue:row.issue,claim}));
-        await rows.updateOne({_id:slot,state:"ISSUED",issue:row.issue,seal:row.seal,
+        await rows.updateOne({_id:row._id,state:"ISSUED",issue:row.issue,seal:row.seal,
           $expr:{$lt:["$$NOW","$issue.expiresAt"]}},
           {$set:{state:"CONSENT_SUBMITTED",claim,proof}},{upsert:false,writeConcern:{w:"majority"}});
       }
-      const saved=await read();
+      const saved=await read(row._id);
       const match=checkedClaim(saved,keys,pilot);
       const until=+saved.claim.consent.acceptedAt+day;
       check(saved.state==="CONSENT_SUBMITTED" && saved.seal===row.seal && saved.claim.uid===uid &&
@@ -130,7 +142,8 @@ export function registerReplacement({app,db,settings,verifyFetch,parseBody,now})
   });
   return async uid=>{
     if(!pilot.newcomer(uid))return false;
-    const row=await read();
+    const first=await read();
+    const row=first?.claim?.uid===uid?first:await read(secondSlot);
     if(row?.state!=="CONSUMED" || row.claim?.uid!==uid)return false;
     return verifyApprovedConsent(db,row,keys,pilot);
   };

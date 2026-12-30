@@ -1,4 +1,4 @@
-param([ValidateSet('Prepare','Verify','Pilot','Secret','Public','Issue','Status','Approve')]$Action='Verify',[switch]$UseSavedAdmin)
+param([ValidateSet('Prepare','Verify','Pilot','Secret','Public','Issue','Status','Approve')]$Action='Verify',[switch]$UseSavedAdmin,[switch]$SecondSlot)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Security
 $dir="$env:LOCALAPPDATA\OneConnect-Owner-Backup"
@@ -10,6 +10,7 @@ function Read-ProtectedJson($path){
 }
 function Invoke-PrivateNode($op){
   $payload.action=$op
+  $payload.second=[bool]$SecondSlot
   $psi=[Diagnostics.ProcessStartInfo]::new((Get-Command node.exe).Source,'server/a2u-replacement-cli.mjs')
   $psi.WorkingDirectory=$PSScriptRoot
   $psi.UseShellExecute=$false

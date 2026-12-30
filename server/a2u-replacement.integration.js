@@ -13,7 +13,7 @@ import { a2uConsentSettings, consentDatabase } from "./pi-testnet-a2u-consent.js
 import { consentAppId, registrationCampaign, registrationEndpoint, consentTestnetOrigin } from "../lib/pi-testnet-a2u-consent.mjs";
 import { consentVersion } from "../lib/pi-testnet-a2u-invitation.mjs";
 import { replacementAdmin } from "./a2u-replacement-admin.mjs";
-import { collection, day, hash, slot } from "./a2u-replacement.js";
+import { collection, day, hash, secondSlot, slot } from "./a2u-replacement.js";
 
 for(const reuse of [false,true])test("isolated replacement and three returning accounts, prior="+reuse, {timeout:120000}, async t=>{
   const dir=mkdtempSync(join(tmpdir(),"limited-pilot-"));
@@ -61,6 +61,8 @@ for(const reuse of [false,true])test("isolated replacement and three returning a
   let time=start;
   const now=()=>time;
   const admin=replacementAdmin(db,settings.pilot,{...settings.inviteKeys,privateKey},now);
+  const second=replacementAdmin(db,settings.pilot,{...settings.inviteKeys,privateKey},now,secondSlot);
+  await assert.rejects(second.issue());
   let code=await admin.issue();
   await assert.rejects(admin.issue());
   const newcomer="fixture-new";
@@ -209,5 +211,48 @@ for(const reuse of [false,true])test("isolated replacement and three returning a
       assert.deepEqual(current,prior);
     }
     assert.ok(calls.every(url=>url==="https://api.minepi.com/v2/me"));
+  });
+  await t.test("second independent invitation preserves first and all existing records",async t=>{
+    const first=await invites.findOne({_id:slot});
+    const saved=await consents.find().toArray();
+    time+=60001;
+    code=await second.issue();
+    await assert.rejects(second.issue());
+    for(const id of [...original,newcomer])assert.equal((await submit(id)).status,403);
+    const id="fixture-successor";
+    assert.equal((await auth(id)).status,403);
+    const {match}=await (await submit(id)).json();
+    const review=await second.review();
+    await assert.rejects(second.approve(review,match,false));
+    await second.approve(review,match,true);
+    await assert.rejects(second.approve(review,match,true));
+    await assert.rejects(second.issue());
+    await t.test("successor requires all three scopes through existing registration UI helper",async()=>{
+      const {freshRegistration}=await import("../lib/pi-registration.mjs");
+      const required=["username","payments","wallet_address"];
+      const before=await consents.findOne(key(id));
+      for(const missing of [...required,null]){
+        claims={credentials:{scopes:required.filter(scope=>scope!==missing)}};
+        const result=await freshRegistration({authenticate:async scopes=>{
+          assert.deepEqual(scopes,required);
+          return {accessToken:id,user:{uid:id}};
+        }},id,async token=>(await auth(token)).json(),async(session,body)=>{
+          const response=await request(registrationEndpoint+"/identity",body,session);
+          assert.equal(response.status,missing?422:200);
+          return response.json();
+        },assert.fail);
+        if(missing)assert.deepEqual(await consents.findOne(key(id)),before);
+        else {
+          assert.equal(result.state.flags.IDENTITY_REGISTRATION_VERIFIED,true);
+          assert.equal(result.state.flags.EXECUTION_AUTHORIZED,false);
+        }
+      }
+      claims={};
+    });
+    assert.equal((await auth(newcomer)).status,200);
+    assert.equal((await auth(owner)).status,403);
+    assert.equal((await auth(excluded)).status,403);
+    assert.deepEqual(await invites.findOne({_id:slot}),first);
+    for(const row of saved)assert.deepEqual(await consents.findOne({_id:row._id}),row);
   });
 });
